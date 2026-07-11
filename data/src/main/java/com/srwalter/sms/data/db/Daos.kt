@@ -133,6 +133,10 @@ interface SpamRuleDao {
     @Query("SELECT * FROM spam_rules ORDER BY order_index ASC")
     suspend fun allOrdered(): List<SpamRuleEntity>
 
+    /** Auto-generate id when 0 — do not use REPLACE (collapses multiple id=0 inserts). */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(rule: SpamRuleEntity): Long
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(rule: SpamRuleEntity): Long
 
