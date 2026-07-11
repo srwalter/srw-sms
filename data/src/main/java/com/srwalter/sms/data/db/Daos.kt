@@ -96,6 +96,25 @@ interface MessageDao {
     @Query("UPDATE messages SET read = :read WHERE thread_id = :threadId")
     suspend fun markThreadRead(threadId: Long, read: Boolean)
 
+    @Query("UPDATE messages SET read = :read WHERE thread_id = :threadId AND direction = 'IN'")
+    suspend fun markInboundRead(threadId: Long, read: Boolean)
+
+    @Query(
+        "SELECT * FROM messages WHERE thread_id = :threadId AND direction = 'IN' " +
+            "ORDER BY timestamp DESC LIMIT 1",
+    )
+    suspend fun latestInbound(threadId: Long): MessageEntity?
+
+    @Query(
+        "UPDATE messages SET read = 0 WHERE id = :messageId",
+    )
+    suspend fun markMessageUnread(messageId: Long)
+
+    @Query(
+        "SELECT COUNT(*) FROM messages WHERE thread_id = :threadId AND direction = 'IN' AND read = 0",
+    )
+    suspend fun unreadInboundCount(threadId: Long): Int
+
     @Query("SELECT * FROM messages WHERE needs_provider_sync = 1")
     suspend fun needingProviderSync(): List<MessageEntity>
 

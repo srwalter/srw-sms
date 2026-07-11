@@ -125,6 +125,18 @@ class MessagingViewModel @Inject constructor(
         }
     }
 
+    fun markThreadRead(threadId: Long) {
+        viewModelScope.launch {
+            markReadUseCase.markThreadRead(threadId)
+        }
+    }
+
+    fun markThreadUnread(threadId: Long) {
+        viewModelScope.launch {
+            markReadUseCase.markThreadUnread(threadId)
+        }
+    }
+
     fun segmentCount(body: String): Int =
         if (body.isEmpty()) 1 else smsSendGateway.get().segmentCount(body)
 

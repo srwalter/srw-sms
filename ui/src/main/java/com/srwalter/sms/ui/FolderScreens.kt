@@ -1,7 +1,11 @@
 package com.srwalter.sms.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -13,8 +17,12 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -134,6 +142,7 @@ fun FolderShell(
 ) {
     var folder by remember { mutableStateOf(Folder.INBOX) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var threadMenu by remember { mutableStateOf<ThreadSummary?>(null) }
     val threads by viewModel.threads(folder).collectAsState(initial = emptyList())
     val importProgress by viewModel.importProgress.collectAsState()
     val showImportDialog by viewModel.showImportDialog.collectAsState()
@@ -144,6 +153,46 @@ fun FolderShell(
             onSelect = viewModel::selectImportLimit,
             onConfirm = viewModel::confirmImport,
             onSkip = viewModel::skipImport,
+        )
+    }
+    threadMenu?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { threadMenu = null },
+            title = {
+                Text(target.displayName.ifBlank { target.normalizedAddressKey })
+            },
+            text = {
+                Column {
+                    if (target.unreadCount > 0) {
+                        Text("${target.unreadCount} unread message(s)")
+                    } else {
+                        Text("No unread messages")
+                    }
+                    TextButton(
+                        onClick = {
+                            viewModel.markThreadUnread(target.id)
+                            threadMenu = null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mark_unread"),
+                    ) { Text("Mark as unread") }
+                    if (target.unreadCount > 0) {
+                        TextButton(
+                            onClick = {
+                                viewModel.markThreadRead(target.id)
+                                threadMenu = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("mark_read"),
+                        ) { Text("Mark as read") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { threadMenu = null }) { Text("Cancel") }
+            },
         )
     }
     Scaffold(
@@ -239,7 +288,11 @@ fun FolderShell(
         } else {
             LazyColumn(modifier = Modifier.weight(1f).testTag("thread_list")) {
                 items(threads, key = { it.id }) { t ->
-                    ThreadRow(t, onClick = { onOpenThread(t.id) })
+                    ThreadRow(
+                        thread = t,
+                        onClick = { onOpenThread(t.id) },
+                        onLongClick = { threadMenu = t },
+                    )
                 }
             }
             }
@@ -247,12 +300,21 @@ fun FolderShell(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ThreadRow(thread: ThreadSummary, onClick: () -> Unit) {
+fun ThreadRow(
+    thread: ThreadSummary,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+) {
+    val unread = thread.unreadCount > 0
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(16.dp)
             .testTag("thread_${thread.id}"),
     ) {
@@ -265,25 +327,46 @@ fun ThreadRow(thread: ThreadSummary, onClick: () -> Unit) {
             Text(
                 text = label.take(1).uppercase(),
                 style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
                 modifier = Modifier.padding(end = 12.dp).testTag("thread_avatar"),
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (thread.unreadCount > 0) {
-                Text("${thread.unreadCount}", style = MaterialTheme.typography.labelLarge)
+            if (unread) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .testTag("unread_badge"),
+                ) {
+                    Text(
+                        text = if (thread.unreadCount > 99) "99+" else "${thread.unreadCount}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
             }
         }
         Text(
             text = thread.snippet,
             style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (unread) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
         )
     }
 }

@@ -160,6 +160,7 @@ private class FakeMessageRepo : MessageRepository {
 
     override suspend fun upsertOutbound(msg: OutboundMessageDraft): Message = error("n/a")
     override suspend fun markRead(threadId: Long, read: Boolean) {}
+    override suspend fun markMessageRead(messageId: Long, read: Boolean) {}
     override suspend fun deleteMessage(messageId: Long) {}
     override suspend fun deleteThread(threadId: Long) {}
     override suspend fun setFolderOverride(threadId: Long, folder: Folder?) {}

@@ -104,9 +104,25 @@ class MessageRepositoryImpl(
     }
 
     override suspend fun markRead(threadId: Long, read: Boolean) {
-        messages.markThreadRead(threadId, read)
-        val t = threads.getById(threadId) ?: return
-        threads.update(t.copy(unread_count = if (read) 0 else t.unread_count))
+        if (read) {
+            messages.markInboundRead(threadId, read = true)
+        } else {
+            // Mark conversation unread: flag the latest inbound message.
+            val latest = messages.latestInbound(threadId)
+            if (latest != null) {
+                messages.markMessageUnread(latest.id)
+            } else {
+                // No inbound yet — keep count at 0
+            }
+        }
+        // Recompute unread_count (and folder/snippet) from message rows
+        recomputeThreadFolder(threadId)
+    }
+
+    override suspend fun markMessageRead(messageId: Long, read: Boolean) {
+        val msg = messages.getById(messageId) ?: return
+        messages.update(msg.copy(read = read))
+        recomputeThreadFolder(msg.thread_id)
     }
 
     override suspend fun deleteMessage(messageId: Long) {

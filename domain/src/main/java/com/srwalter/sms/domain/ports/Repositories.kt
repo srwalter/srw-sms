@@ -17,6 +17,8 @@ interface MessageRepository {
 
     suspend fun markRead(threadId: Long, read: Boolean)
 
+    suspend fun markMessageRead(messageId: Long, read: Boolean)
+
     suspend fun deleteMessage(messageId: Long)
 
     suspend fun deleteThread(threadId: Long)
