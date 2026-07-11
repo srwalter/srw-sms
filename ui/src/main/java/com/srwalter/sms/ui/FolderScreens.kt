@@ -282,6 +282,9 @@ fun ThreadDetailScreen(
     LaunchedEffect(threadId) { viewModel.openThread(threadId) }
     val messages by viewModel.messages(threadId).collectAsState(initial = emptyList())
     val thread by viewModel.thread(threadId).collectAsState(initial = null)
+    var replyText by remember(threadId) { mutableStateOf("") }
+    var sending by remember(threadId) { mutableStateOf(false) }
+    val segments = viewModel.segmentCount(replyText)
     Scaffold(
         topBar = {
             TopAppBar(
@@ -297,10 +300,86 @@ fun ThreadDetailScreen(
                 },
             )
         },
+        bottomBar = {
+            ReplyBar(
+                text = replyText,
+                onTextChange = { replyText = it },
+                segments = segments,
+                sending = sending,
+                enabled = thread != null && replyText.isNotBlank() && !sending,
+                onSend = {
+                    sending = true
+                    viewModel.replyInThread(threadId, replyText) { ok ->
+                        if (ok) replyText = ""
+                        sending = false
+                    }
+                },
+            )
+        },
     ) { padding ->
-        LazyColumn(modifier = Modifier.padding(padding).fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .padding(padding)
+                .fillMaxSize()
+                .testTag("thread_messages"),
+            reverseLayout = false,
+        ) {
             items(messages, key = { it.id }) { m ->
                 MessageBubble(m)
+            }
+        }
+    }
+}
+
+@Composable
+fun ReplyBar(
+    text: String,
+    onTextChange: (String) -> Unit,
+    segments: Int,
+    sending: Boolean,
+    enabled: Boolean,
+    onSend: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        tonalElevation = 3.dp,
+        modifier = modifier.fillMaxWidth().testTag("reply_bar"),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("reply_text"),
+                    label = { Text("Reply") },
+                    minLines = 1,
+                    maxLines = 5,
+                    enabled = !sending,
+                )
+                Button(
+                    onClick = onSend,
+                    enabled = enabled,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .testTag("reply_send"),
+                ) {
+                    Text(if (sending) "…" else "Send")
+                }
+            }
+            if (segments > 1) {
+                Text(
+                    text = "$segments segments",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .testTag("reply_segment_count"),
+                )
             }
         }
     }

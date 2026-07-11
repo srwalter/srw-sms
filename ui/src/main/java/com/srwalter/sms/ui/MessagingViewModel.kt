@@ -128,7 +128,7 @@ class MessagingViewModel @Inject constructor(
     fun segmentCount(body: String): Int =
         if (body.isEmpty()) 1 else smsSendGateway.get().segmentCount(body)
 
-    fun sendSms(address: String, body: String, onDone: (Long?) -> Unit) {
+    fun sendSms(address: String, body: String, onDone: (Long?) -> Unit = {}) {
         viewModelScope.launch {
             val ts = System.currentTimeMillis()
             val key = Idempotency.smsKey(
@@ -152,6 +152,48 @@ class MessagingViewModel @Inject constructor(
             smsSendGateway.get().insertSentProvider(address.trim(), body, ts, -1)
             smsSendGateway.get().sendText(address.trim(), body, -1, msg.id)
             onDone(msg.threadId)
+        }
+    }
+
+    /** Reply in an existing thread using its primary address key. */
+    fun replyInThread(threadId: Long, body: String, onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val thread = messageRepository.getThread(threadId)
+            val trimmed = body.trim()
+            if (thread == null || trimmed.isEmpty()) {
+                onDone(false)
+                return@launch
+            }
+            val address = thread.normalizedAddressKey
+                .substringBefore('\u001F')
+                .ifBlank { thread.displayName }
+            if (address.isBlank()) {
+                onDone(false)
+                return@launch
+            }
+            val ts = System.currentTimeMillis()
+            val key = Idempotency.smsKey(
+                subscriptionId = -1,
+                originatingAddress = address,
+                serviceCenter = null,
+                timestampMillis = ts,
+                body = trimmed,
+                pduBlobSha256OrEmpty = "",
+                format = "out",
+            )
+            val draft = OutboundMessageDraft(
+                idempotencyKey = key,
+                address = address,
+                body = trimmed,
+                timestamp = ts,
+                subscriptionId = -1,
+                status = MessageStatus.SENDING,
+                providerThreadId = thread.providerThreadId,
+            )
+            val msg = messageRepository.upsertOutbound(draft)
+            smsSendGateway.get().insertSentProvider(address, trimmed, ts, -1)
+            smsSendGateway.get().sendText(address, trimmed, -1, msg.id)
+            onDone(true)
         }
     }
 
