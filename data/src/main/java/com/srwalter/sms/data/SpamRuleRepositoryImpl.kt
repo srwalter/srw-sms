@@ -78,8 +78,8 @@ class SpamRuleRepositoryImpl(
     }
 
     companion object {
-        /** Bump when built-in default patterns change so missing ones are inserted. */
-        const val SEED_VERSION = 3
+/** Bump when built-in default patterns change so missing ones are inserted. */
+        const val SEED_VERSION = 4
         const val META_SEED_VERSION = "spam_rules_seed_version"
 
         fun defaultRules(now: Long = System.currentTimeMillis()): List<SpamRule> = listOf(
@@ -111,11 +111,20 @@ class SpamRuleRepositoryImpl(
                 createdAt = now,
             ),
             SpamRule(
+                name = "Stoptoend",
+                pattern = "stoptoend",
+                target = MatchTarget.BODY,
+                enabled = true,
+                orderIndex = 3,
+                caseInsensitive = true,
+                createdAt = now,
+            ),
+            SpamRule(
                 name = "Stop to opt",
                 pattern = "stop to opt",
                 target = MatchTarget.BODY,
                 enabled = true,
-                orderIndex = 3,
+                orderIndex = 4,
                 caseInsensitive = true,
                 createdAt = now,
             ),
@@ -124,7 +133,7 @@ class SpamRuleRepositoryImpl(
                 pattern = "stop=end",
                 target = MatchTarget.BODY,
                 enabled = true,
-                orderIndex = 4,
+                orderIndex = 5,
                 caseInsensitive = true,
                 createdAt = now,
             ),
