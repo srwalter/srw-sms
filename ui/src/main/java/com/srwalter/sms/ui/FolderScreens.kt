@@ -26,6 +26,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -144,6 +146,7 @@ fun FolderShell(
     var menuExpanded by remember { mutableStateOf(false) }
     var threadMenu by remember { mutableStateOf<ThreadSummary?>(null) }
     val threads by viewModel.threads(folder).collectAsState(initial = emptyList())
+    val folderUnread by viewModel.folderUnreadCounts.collectAsState()
     val importProgress by viewModel.importProgress.collectAsState()
     val showImportDialog by viewModel.showImportDialog.collectAsState()
     val selectedLimit by viewModel.selectedImportLimit.collectAsState()
@@ -246,11 +249,28 @@ fun FolderShell(
                 modifier = Modifier.navigationBarsPadding(),
             ) {
                 listOf(Folder.INBOX, Folder.CONTACTS, Folder.SPAM).forEach { f ->
+                    val unread = folderUnread[f] ?: 0
                     NavigationBarItem(
                         selected = folder == f,
                         onClick = { folder = f },
-                        icon = { Text(f.name.take(1)) },
-                        label = { Text(f.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (unread > 0) {
+                                        Badge(
+                                            modifier = Modifier.testTag("tab_badge_${f.name.lowercase()}"),
+                                        ) {
+                                            Text(if (unread > 99) "99+" else "$unread")
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(f.name.take(1))
+                            }
+                        },
+                        label = {
+                            Text(f.name.lowercase().replaceFirstChar { it.uppercase() })
+                        },
                         modifier = Modifier.testTag("tab_${f.name.lowercase()}"),
                     )
                 }
