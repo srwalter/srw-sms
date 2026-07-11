@@ -4,21 +4,65 @@ import com.srwalter.sms.data.db.SrwSmsDatabase
 import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.SaveRuleResult
 import com.srwalter.sms.domain.ports.SpamRuleRepository
+import com.srwalter.sms.model.MatchTarget
 import com.srwalter.sms.model.SpamRule
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 
 class SpamRuleRepositoryImpl(
     private val db: SrwSmsDatabase,
 ) : SpamRuleRepository {
 
     private val dao = db.spamRuleDao()
+    private var seeded = false
+
+    private suspend fun ensureExampleRules() {
+        if (seeded) return
+        seeded = true
+        if (dao.allOrdered().isNotEmpty()) return
+        val now = System.currentTimeMillis()
+        // Ship disabled examples (PR10)
+        listOf(
+            SpamRule(
+                name = "Free money bait",
+                pattern = "free.?money",
+                target = MatchTarget.BODY,
+                enabled = false,
+                orderIndex = 0,
+                caseInsensitive = true,
+                createdAt = now,
+            ),
+            SpamRule(
+                name = "5–6 digit short codes",
+                pattern = "^[0-9]{5,6}$",
+                target = MatchTarget.SENDER,
+                enabled = false,
+                orderIndex = 1,
+                caseInsensitive = true,
+                createdAt = now,
+            ),
+            SpamRule(
+                name = "Lottery bait",
+                pattern = "you.?won|lottery",
+                target = MatchTarget.BODY,
+                enabled = false,
+                orderIndex = 2,
+                caseInsensitive = true,
+                createdAt = now,
+            ),
+        ).forEach { dao.upsert(it.toEntity().copy(id = 0)) }
+    }
 
     override fun observeRules(): Flow<List<SpamRule>> =
-        dao.observeAll().map { list -> list.map { it.toModel() } }
+        dao.observeAll()
+            .onStart { ensureExampleRules() }
+            .map { list -> list.map { it.toModel() } }
 
-    override suspend fun getEnabledRulesOrdered(): List<SpamRule> =
-        dao.enabledOrdered().map { it.toModel() }
+    override suspend fun getEnabledRulesOrdered(): List<SpamRule> {
+        ensureExampleRules()
+        return dao.enabledOrdered().map { it.toModel() }
+    }
 
     override suspend fun save(rule: SpamRule): SaveRuleResult {
         val error = SpamClassifier.validate(rule.pattern)

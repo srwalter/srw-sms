@@ -3,8 +3,10 @@ package com.srwalter.sms.di
 import android.content.Context
 import com.srwalter.sms.data.ImportDepsHolder
 import com.srwalter.sms.data.SmsImportHelper
+import com.srwalter.sms.data.SpamReclassifyWorker
 import com.srwalter.sms.data.db.SrwSmsDatabase
 import com.srwalter.sms.ui.HistoryImportGateway
+import com.srwalter.sms.ui.SpamReclassifyGateway
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -39,6 +41,16 @@ object ImportModule {
                         "1",
                     ),
                 )
+        }
+    }
+
+    @Provides
+    @Singleton
+    fun provideSpamReclassifyGateway(
+        @ApplicationContext context: Context,
+    ): SpamReclassifyGateway = object : SpamReclassifyGateway {
+        override fun enqueueReclassify() {
+            SpamReclassifyWorker.enqueue(context)
         }
     }
 }
