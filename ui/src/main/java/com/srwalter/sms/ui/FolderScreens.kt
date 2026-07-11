@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -184,7 +186,9 @@ fun FolderShell(
             )
         },
         bottomBar = {
-            NavigationBar {
+            NavigationBar(
+                modifier = Modifier.navigationBarsPadding(),
+            ) {
                 listOf(Folder.INBOX, Folder.CONTACTS, Folder.SPAM).forEach { f ->
                     NavigationBarItem(
                         selected = folder == f,
@@ -197,7 +201,12 @@ fun FolderShell(
             }
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = onCompose, modifier = Modifier.testTag("fab_compose")) {
+            FloatingActionButton(
+                onClick = onCompose,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .testTag("fab_compose"),
+            ) {
                 Text("+")
             }
         },
@@ -314,6 +323,10 @@ fun ThreadDetailScreen(
                         sending = false
                     }
                 },
+                // Edge-to-edge: sit above system nav bar and IME, not under them
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .imePadding(),
             )
         },
     ) { padding ->
@@ -343,7 +356,9 @@ fun ReplyBar(
 ) {
     Surface(
         tonalElevation = 3.dp,
-        modifier = modifier.fillMaxWidth().testTag("reply_bar"),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("reply_bar"),
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(
