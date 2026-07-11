@@ -9,22 +9,25 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import com.srwalter.sms.common.ImportDefaults
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBar
+import com.srwalter.sms.common.ImportDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -121,6 +124,7 @@ fun FolderShell(
     onDiagnostics: () -> Unit = {},
 ) {
     var folder by remember { mutableStateOf(Folder.INBOX) }
+    var menuExpanded by remember { mutableStateOf(false) }
     val threads by viewModel.threads(folder).collectAsState(initial = emptyList())
     val importProgress by viewModel.importProgress.collectAsState()
     val showImportDialog by viewModel.showImportDialog.collectAsState()
@@ -138,11 +142,44 @@ fun FolderShell(
             TopAppBar(
                 title = { Text("srw-sms") },
                 actions = {
-                    Button(onClick = viewModel::openImportDialog, modifier = Modifier.testTag("import_history")) {
-                        Text("Import")
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.testTag("overflow_menu"),
+                    ) {
+                        Text(
+                            text = "\u2630", // hamburger
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
                     }
-                    Button(onClick = onDiagnostics) { Text("Diag") }
-                    Button(onClick = onSpamSettings) { Text("Spam rules") }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Import history") },
+                            onClick = {
+                                menuExpanded = false
+                                viewModel.openImportDialog()
+                            },
+                            modifier = Modifier.testTag("import_history"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Spam rules") },
+                            onClick = {
+                                menuExpanded = false
+                                onSpamSettings()
+                            },
+                            modifier = Modifier.testTag("menu_spam_rules"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Diagnostics") },
+                            onClick = {
+                                menuExpanded = false
+                                onDiagnostics()
+                            },
+                            modifier = Modifier.testTag("menu_diagnostics"),
+                        )
+                    }
                 },
             )
         },
