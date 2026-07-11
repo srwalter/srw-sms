@@ -1,0 +1,3046 @@
+<h1 id="srw-sms-android-smsmms-client-design-document">srw-sms: Android
+SMS/MMS Client Design Document</h1>
+<table>
+<colgroup>
+<col style="width: 46%" />
+<col style="width: 53%" />
+</colgroup>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Document title</strong></td>
+<td>srw-sms — Default SMS/MMS App with Folder Routing &amp;
+Anti-Spam</td>
+</tr>
+<tr>
+<td><strong>Project</strong></td>
+<td>srw-sms</td>
+</tr>
+<tr>
+<td><strong>Author</strong></td>
+<td>TBD</td>
+</tr>
+<tr>
+<td><strong>Date</strong></td>
+<td>2026-07-11</td>
+</tr>
+<tr>
+<td><strong>Status</strong></td>
+<td>Approved (rev 3 — design review complete; open questions
+resolved)</td>
+</tr>
+<tr>
+<td><strong>Target platform</strong></td>
+<td>Android 12+ (API 31) primary QA; minSdk 29 (Android 10)</td>
+</tr>
+<tr>
+<td><strong>Audience</strong></td>
+<td>Senior Android engineers implementing PLAN.md</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="overview">Overview</h2>
+<p><strong>srw-sms</strong> is a greenfield Android application that
+replaces the device’s default SMS app and provides first-class SMS and
+MMS send/receive, conversation threading (1:1 and group), and a
+three-folder taxonomy driven by spam rules and contact membership:</p>
+<table>
+<colgroup>
+<col style="width: 47%" />
+<col style="width: 52%" />
+</colgroup>
+<thead>
+<tr>
+<th>Folder</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Spam</strong></td>
+<td>Messages matching user-configurable regular expressions (body,
+sender, or both)</td>
+</tr>
+<tr>
+<td><strong>Contacts</strong></td>
+<td>Non-spam conversations involving at least one known contact from
+<code>ContactsContract</code></td>
+</tr>
+<tr>
+<td><strong>Inbox</strong></td>
+<td>Everything else (not spam, not known contacts)</td>
+</tr>
+</tbody>
+</table>
+<p>Notifications are controlled per folder via a policy engine that
+supports rate limiting (e.g., Inbox: notify at most once per 6 hours),
+channel sounds/vibration, DND cooperation, and modern conversation-style
+notifications.</p>
+<p>The app uses Jetpack Compose for UI, a clean layered architecture
+with a <strong>canonical module DAG</strong> (<code>app</code> wires
+ports; <code>ui</code>/<code>telephony</code>/<code>data</code> →
+<code>domain</code>), Room for local UX state, and dual-write to the
+system Telephony provider while holding the default SMS role.
+<strong>SMS-only production binaries do not declare
+<code>INTERNET</code></strong>; MMS builds add <code>INTERNET</code>
+solely for carrier MMSC HTTP (no analytics/exfiltration).</p>
+<p><strong>Production milestone:</strong> SMS-only with folders, spam,
+and notifications is a shippable product. MMS is a subsequent beta track
+with explicit success criteria (Pixel + 1–2 carriers), not universal OEM
+parity.</p>
+<hr />
+<h2 id="background-motivation">Background &amp; Motivation</h2>
+<h3 id="current-state">Current state</h3>
+<p>The workspace (<code>/mnt/bigdisk/home/srwalter/src/srw-sms</code>)
+is empty. This is a greenfield product; there is no legacy codebase to
+migrate.</p>
+<h3 id="why-build-this">Why build this</h3>
+<p>Stock and third-party SMS clients often:</p>
+<ul>
+<li>Bundle cloud sync, ads, or analytics against message content</li>
+<li>Offer weak or non-configurable spam filtering</li>
+<li>Collapse unknown senders with contacts into one noisy inbox</li>
+<li>Provide coarse notification controls (all-or-nothing)</li>
+</ul>
+<p>srw-sms targets users who want <strong>local-first
+messaging</strong>, <strong>regex-level spam control</strong>, and
+<strong>folder-scoped notification quieting</strong> without sacrificing
+being a real default SMS handler.</p>
+<h3 id="pain-points-this-design-addresses">Pain points this design
+addresses</h3>
+<ol type="1">
+<li><strong>Default-app complexity</strong> — Four mandatory components,
+role acquisition order, and provider write privileges are easy to get
+wrong.</li>
+<li><strong>MMS fragility</strong> — WAP push → network bind → download
+→ PDU parse → media storage fails silently on many OEMs without careful
+transport design.</li>
+<li><strong>Spam at scale</strong> — Naive per-message regex without a
+linear-time engine freezes the receive path (ReDoS).</li>
+<li><strong>Notification fatigue</strong> — Unknown-sender traffic
+should not interrupt as often as contact messages.</li>
+</ol>
+<hr />
+<h2 id="goals-non-goals">Goals &amp; Non-Goals</h2>
+<h3 id="goals">Goals</h3>
+<ol type="1">
+<li>Become and remain a valid <strong>default SMS app</strong>
+(<code>ROLE_SMS</code>) with full send/receive for SMS; MMS as phased
+beta.</li>
+<li>Persist and display <strong>conversations</strong> (1:1 SMS/MMS and
+group MMS threads).</li>
+<li>Route each inbound message and its thread into <strong>Spam /
+Contacts / Inbox</strong> with one normative algorithm.</li>
+<li>Support <strong>configurable, ordered regex spam rules</strong> (RE2
+dialect) with enable/disable and a test harness.</li>
+<li>Provide <strong>per-folder notification policies</strong>, including
+minimum interval rate limiting with concurrent safety.</li>
+<li>Store data <strong>locally</strong> (Room + app-private media);
+dual-write system provider when default, with failure recovery.</li>
+<li>Ship incrementally via a phased PR plan with tests as merge
+gates.</li>
+</ol>
+<h3 id="non-goals-v1">Non-Goals (v1)</h3>
+<ul>
+<li>RCS / Google Messages Chat / carrier RCS stack integration</li>
+<li>iMessage or cross-platform bridges</li>
+<li>Cloud backup/sync of messages (local export deferred; see
+KD-17)</li>
+<li>Voicemail, visual voicemail, or dialer integration</li>
+<li>End-to-end encryption of SMS (SMS is inherently cleartext on
+carrier)</li>
+<li>Multi-user / work profile deep support beyond standard Android
+behavior</li>
+<li>Full MMS feature parity with every OEM — success = reliable text +
+common attachments on Pixel + 1–2 major carriers</li>
+<li>Call screening / spam-call APIs</li>
+<li><code>BlockedNumberContract</code> integration as primary spam UI
+(regex Spam folder is v1; system blocked list may be read-only
+later)</li>
+<li>Full-text search UI (schema may index later; no search PR in
+v1)</li>
+<li>Notification bubbles (<code>NotificationCompat</code> bubble
+metadata) — v1.1</li>
+<li>Separate <code>:telephony</code> process isolation — single process
+v1 (crash isolation is a later alternative)</li>
+</ul>
+<hr />
+<h2 id="key-decisions">Key Decisions</h2>
+<table>
+<colgroup>
+<col style="width: 12%" />
+<col style="width: 41%" />
+<col style="width: 45%" />
+</colgroup>
+<thead>
+<tr>
+<th>#</th>
+<th>Decision</th>
+<th>Rationale</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>KD-1</td>
+<td><strong>Target minSdk 29 / targetSdk current (36 as of 2026);
+primary QA on API 31+</strong></td>
+<td>ROLE_SMS via <code>RoleManager</code> is solid from Q; Compose +
+notification permission (Tiramisu+) define modern baseline. Keep 29; do
+not drop to 31 solely for convenience.</td>
+</tr>
+<tr>
+<td>KD-2</td>
+<td><strong>Jetpack Compose + Material 3 + Navigation
+Compose</strong></td>
+<td>Greenfield UI; best long-term maintainability.</td>
+</tr>
+<tr>
+<td>KD-3</td>
+<td><strong>Canonical module DAG: <code>app</code> → {<code>ui</code>,
+<code>telephony</code>, <code>data</code>, <code>domain</code>};
+<code>ui</code>→<code>domain</code>;
+<code>telephony</code>→<code>domain</code>;
+<code>data</code>→<code>domain</code>; domain pure + ports only. Hilt
+bindings in <code>app</code>.</strong></td>
+<td>Single implementable graph; no
+<code>telephony</code>→<code>data</code> edge; no domain→data compile
+dependency.</td>
+</tr>
+<tr>
+<td>KD-4</td>
+<td><strong>Room as source of truth for app UX; dual-write to
+<code>Telephony</code> provider when default</strong></td>
+<td>Folders/rules/rate state need app schema; provider required for
+default-app contract and interop.</td>
+</tr>
+<tr>
+<td>KD-5</td>
+<td><strong>Folder precedence: Spam &gt; Contacts &gt;
+Inbox</strong></td>
+<td>Explicit user spam rules override contact membership.</td>
+</tr>
+<tr>
+<td>KD-6</td>
+<td><strong>Normative thread folder:
+<code>folderOverride ?? (latestInbound.isSpam ? SPAM : hasKnownContact ? CONTACTS : INBOX)</code></strong></td>
+<td>One algorithm only. Per-message <code>isSpam</code> always stored.
+No <code>ANY_MESSAGE</code> mode in v1. Override sticky until cleared by
+“Not spam” / “Move to…”.</td>
+</tr>
+<tr>
+<td>KD-7</td>
+<td><strong>Spam engine uses RE2/J (<code>com.google.re2j</code>), not
+<code>java.util.regex</code></strong></td>
+<td>Linear-time matching; ReDoS class of attacks eliminated for
+supported syntax. Document unsupported constructs (backrefs, lookaround)
+in UX.</td>
+</tr>
+<tr>
+<td>KD-8</td>
+<td><strong>Notification rate limit in Room
+<code>notification_rate_state</code> with atomic CAS on single-thread
+notify dispatcher; intervals use
+<code>elapsedRealtime</code></strong></td>
+<td>Avoids dual-alert races and wall-clock jumps.</td>
+</tr>
+<tr>
+<td>KD-9</td>
+<td><strong>MMS download/send via WorkManager + optional FGS; mandatory
+<code>ConnectivityManager.requestNetwork</code> for MMS capability when
+available</strong></td>
+<td>Receivers must return quickly; Wi-Fi-active MMS commonly needs
+cellular/MMS network binding.</td>
+</tr>
+<tr>
+<td>KD-10</td>
+<td><strong><code>INTERNET</code> is declared only when MMS code ships
+(PR 12+), not in SMS-only production binaries. Never for analytics.
+Privacy copy when present: “Network used only to send/receive MMS via
+your carrier.” SMS path has no network I/O.</strong></td>
+<td>Aligns with KD-18 SMS-only milestone; avoids Play “why network?”
+scrutiny before MMSC paths exist. In-process MMSC HTTP requires
+<code>INTERNET</code> once MMS is enabled.</td>
+</tr>
+<tr>
+<td>KD-11</td>
+<td><strong>Dual-SIM: subscription-aware SmsManager; store
+<code>subscriptionId</code>; extraction order fixed (see Subscription ID
+section)</strong></td>
+<td>Wrong sub breaks send/receive attribution.</td>
+</tr>
+<tr>
+<td>KD-12</td>
+<td><strong>Import SMS history as soon as default + first SMS pipeline
+works (before MMS). Full MMS import with MMS pipeline.</strong></td>
+<td>Avoid empty-app abandon when becoming default.</td>
+</tr>
+<tr>
+<td>KD-13</td>
+<td><strong>DI: Hilt</strong> (<code>@HiltAndroidApp</code>, entry
+points for receivers)</td>
+<td>Team convention; wires domain ports in <code>app</code>.</td>
+</tr>
+<tr>
+<td>KD-14</td>
+<td><strong>Short codes &amp; alphanumeric senders: never resolve as
+Contacts unless Contacts provider has an exact match; otherwise Inbox
+(or Spam if rules hit)</strong></td>
+<td>Most short codes are not contacts; avoids false Contacts
+folder.</td>
+</tr>
+<tr>
+<td>KD-15</td>
+<td><strong>Outbound messages are not auto-classified as spam</strong>
+(rules apply to inbound only in v1)</td>
+<td>Prevents user self-spam on test patterns; simpler UX.</td>
+</tr>
+<tr>
+<td>KD-16</td>
+<td><strong>Group compose: &gt;1 recipient always MMS in
+v1</strong></td>
+<td>True group threads need MMS; fan-out multi-SMS is non-goal.</td>
+</tr>
+<tr>
+<td>KD-17</td>
+<td><strong><code>android:allowBackup="true"</code> with
+<code>fullBackupContent</code> / data extraction rules excluding MMS
+media files; messages/rules included</strong></td>
+<td>Useful device transfer without dumping large media; no cloud
+product.</td>
+</tr>
+<tr>
+<td>KD-18</td>
+<td><strong>SMS-only production milestone; MMS behind
+<code>mms_enabled</code> flag until carrier QA passes</strong></td>
+<td>Reduces risk; ship value earlier.</td>
+</tr>
+<tr>
+<td>KD-19</td>
+<td><strong>Classify budget: max 100ms total wall time per message; max
+32 rules evaluated; fail-open (non-spam) on budget exceed</strong></td>
+<td>Protects receive path even with many rules.</td>
+</tr>
+<tr>
+<td>KD-20</td>
+<td><strong>Thread identity: prefer <code>providerThreadId</code> when
+default; <code>normalizedAddressKey</code> fallback for
+import/reconcile</strong></td>
+<td>OEM Threads API is interop truth; normalized key for stability when
+provider id missing.</td>
+</tr>
+<tr>
+<td>KD-21</td>
+<td><strong>MMS max attachment size: fixed 1 MB clamp in
+v1</strong></td>
+<td>Simple, predictable UX; reject larger outbound attachments; inbound
+oversized media may fail carrier-side or show partial failure. Carrier
+auto-detect deferred.</td>
+</tr>
+<tr>
+<td>KD-22</td>
+<td><strong><code>BlockedNumberContract</code> integration in v1.1 (not
+v1)</strong></td>
+<td>v1 spam is regex-only; v1.1 imports system blocked numbers into Spam
+routing.</td>
+</tr>
+<tr>
+<td>KD-23</td>
+<td><strong>Local JSON message export after SMS production
+milestone</strong></td>
+<td>Ship folders/spam/notify first; export is post-production.</td>
+</tr>
+<tr>
+<td>KD-24</td>
+<td><strong>No SQLCipher in v1 — rely on device encryption /
+unlock</strong></td>
+<td>Threat boundary is device unlock; encrypted DB optional only if
+threat model expands later.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="proposed-design">Proposed Design</h2>
+<h3 id="high-level-architecture">High-level architecture</h3>
+<p>Runtime call flow (adapters invoke use cases; repositories are
+injected into use cases by <code>app</code>):</p>
+<pre class="mermaid"><code>flowchart TB
+  subgraph AppModule[&quot;app (DI root, Manifest)&quot;]
+    Hilt[Hilt bindings: ports → impls]
+  end
+
+  subgraph UI[&quot;ui&quot;]
+    ConvList[ConversationList]
+    ThreadView[ThreadDetail]
+    ComposeMsg[ComposeScreen]
+    Settings[Settings]
+  end
+
+  subgraph Domain[&quot;domain (pure Kotlin + port interfaces)&quot;]
+    Ports[MessageRepository / ContactRepository / ...]
+    MsgUC[MessageUseCases]
+    SpamUC[SpamClassifier RE2]
+    FolderUC[FolderRouter]
+    NotifUC[NotificationPolicyEngine]
+  end
+
+  subgraph Data[&quot;data&quot;]
+    RoomDB[(Room)]
+    RepoImpl[Repository implementations]
+    MediaStore[AttachmentFileStore]
+  end
+
+  subgraph Tel[&quot;telephony&quot;]
+    SmsRx[SmsDeliverReceiver]
+    MmsRx[MmsWapPushReceiver]
+    Headless[HeadlessSmsSendService]
+    SmsSend[SmsSender]
+    MmsTransport[MmsTransport + Workers]
+    SysProv[Telephony Provider Writer]
+    ContactsAdapter[ContactsContract adapter]
+  end
+
+  UI --&gt; Domain
+  Tel --&gt; Domain
+  Data --&gt; Domain
+  AppModule --&gt; UI
+  AppModule --&gt; Tel
+  AppModule --&gt; Data
+  AppModule --&gt; Domain
+  RepoImpl --&gt; RoomDB
+  Hilt -.-&gt;|binds| RepoImpl
+  Hilt -.-&gt;|binds| ContactsAdapter
+  MsgUC --&gt; Ports</code></pre>
+<p><strong>Important:</strong> Arrows are <strong>compile-time Gradle
+dependencies</strong>. Domain defines repository <em>interfaces</em>;
+<code>data</code> and <code>telephony</code> implement them; only
+<code>app</code> depends on all modules and binds interfaces →
+implementations. Use cases receive repository interfaces via constructor
+injection—they do <strong>not</strong> depend on the <code>data</code>
+module.</p>
+<h3 id="module-layout-gradle">Module layout (Gradle)</h3>
+<pre><code>srw-sms/
+  settings.gradle.kts
+  build.gradle.kts
+  app/                          # Application, Manifest, Hilt modules, component entry
+  core:model/                   # Pure Kotlin data classes
+  core:common/                  # Result types, phone normalize, clocks
+  domain/                       # Use cases, ports, SpamClassifier, FolderRouter, NotificationPolicyEngine
+  data/                         # Room, repository impls, DataStore
+  telephony/                    # Receivers, SmsManager, MMS transport, provider bridge, contact lookup impl
+  ui/                           # Compose screens, ViewModels</code></pre>
+<h3 id="canonical-dependency-dag-normative">Canonical dependency DAG
+(normative)</h3>
+<pre><code>app  →  ui, telephony, data, domain, core:model, core:common
+ui   →  domain, core:model, core:common
+telephony → domain, core:model, core:common   (+ Android SDK)
+data → domain, core:model, core:common        (+ Room)
+domain → core:model, core:common              (NO Android framework SMS APIs)
+core:* → (nothing internal)</code></pre>
+<p><strong>Forbidden edges:</strong> <code>domain → data</code>,
+<code>domain → telephony</code>, <code>telephony → data</code>,
+<code>ui → telephony</code>, <code>ui → data</code> (ViewModels talk to
+use cases / domain ports only; if a ViewModel needs a port, inject the
+port interface from domain, bound in <code>app</code>).</p>
+<p><strong>Why not <code>Platform → Data</code>?</strong> Provider I/O
+lives in <code>telephony</code> adapters. Domain use cases orchestrate:
+<code>IngestSmsUseCase</code> calls <code>TelephonySmsWriter</code>
+(port implemented in telephony) and <code>MessageRepository</code> (port
+implemented in data). Telephony receivers call <strong>use
+cases</strong>, not DAOs.</p>
+<h3 id="becoming-the-default-sms-app">Becoming the default SMS app</h3>
+<h4 id="eligibility-manifest-required-components">Eligibility
+(manifest-required components)</h4>
+<p>Per Android KitKat+ default SMS contract, the package
+<strong>must</strong> declare all four:</p>
+<table>
+<colgroup>
+<col style="width: 26%" />
+<col style="width: 51%" />
+<col style="width: 21%" />
+</colgroup>
+<thead>
+<tr>
+<th>Component</th>
+<th>Intent / permission</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SmsDeliverReceiver</code></td>
+<td><code>SMS_DELIVER</code> +
+<code>android:permission="android.permission.BROADCAST_SMS"</code></td>
+<td>Exclusive inbound SMS</td>
+</tr>
+<tr>
+<td><code>MmsWapPushReceiver</code></td>
+<td><code>WAP_PUSH_DELIVER</code> + MIME
+<code>application/vnd.wap.mms-message</code> +
+<code>BROADCAST_WAP_PUSH</code></td>
+<td>Exclusive inbound MMS notification</td>
+</tr>
+<tr>
+<td><code>MainActivity</code> / compose host</td>
+<td><strong>Eligibility:</strong> <code>SENDTO</code> + schemes
+<code>sms</code>/<code>smsto</code>/<code>mms</code>/<code>mmsto</code>
++ <code>DEFAULT</code>/<code>BROWSABLE</code>. <strong>Share-to
+(separate filter):</strong> <code>SEND</code> + MIME types</td>
+<td>External compose / share-to</td>
+</tr>
+<tr>
+<td><code>HeadlessSmsSendService</code></td>
+<td><code>RESPOND_VIA_MESSAGE</code> + schemes; requires
+<code>SEND_RESPOND_VIA_MESSAGE</code></td>
+<td>Quick-response from phone UI</td>
+</tr>
+</tbody>
+</table>
+<h4 id="permissions-annotated">Permissions (annotated)</h4>
+<table>
+<colgroup>
+<col style="width: 48%" />
+<col style="width: 24%" />
+<col style="width: 28%" />
+</colgroup>
+<thead>
+<tr>
+<th>Permission</th>
+<th>Type</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SEND_SMS</code>, <code>RECEIVE_SMS</code>,
+<code>READ_SMS</code>, <code>RECEIVE_MMS</code>,
+<code>RECEIVE_WAP_PUSH</code></td>
+<td>Runtime / role-associated</td>
+<td>Request <strong>after</strong> default SMS role per Play
+default-handler policy</td>
+</tr>
+<tr>
+<td><code>READ_PHONE_STATE</code>, <code>READ_PHONE_NUMBERS</code></td>
+<td>Runtime</td>
+<td>Dual-SIM / line number</td>
+</tr>
+<tr>
+<td><code>READ_CONTACTS</code></td>
+<td>Runtime</td>
+<td>Contacts folder; degrade if denied</td>
+</tr>
+<tr>
+<td><code>POST_NOTIFICATIONS</code></td>
+<td>Runtime (API 33+)</td>
+<td>After role + core perms</td>
+</tr>
+<tr>
+<td><code>RECEIVE_BOOT_COMPLETED</code></td>
+<td>Install-time</td>
+<td>Reschedule MMS/import work</td>
+</tr>
+<tr>
+<td><code>WAKE_LOCK</code></td>
+<td>Install-time</td>
+<td>Short critical sections only</td>
+</tr>
+<tr>
+<td><code>FOREGROUND_SERVICE</code>,
+<code>FOREGROUND_SERVICE_DATA_SYNC</code></td>
+<td>Install-time</td>
+<td><strong>Added with MMS PRs (PR 13+)</strong> together with
+<code>MmsForegroundService</code>
+(<code>foregroundServiceType=dataSync</code>)</td>
+</tr>
+<tr>
+<td><code>INTERNET</code></td>
+<td>Install-time</td>
+<td><strong>Added with MMS PRs (PR 12+)</strong> only (KD-10). Not
+present in SMS-only production APK. Never for analytics.</td>
+</tr>
+<tr>
+<td><code>ACCESS_NETWORK_STATE</code></td>
+<td>Install-time</td>
+<td><strong>Added with MMS PRs</strong> for bind/connectivity
+detection</td>
+</tr>
+<tr>
+<td><del><code>WRITE_SMS</code></del></td>
+<td><strong>Do not declare</strong></td>
+<td>Pre-KitKat legacy. Third-party apps do not gain classic
+<code>WRITE_SMS</code>. <strong>Writing the SMS provider is allowed
+because the app holds the default SMS role</strong>, not because of this
+permission.</td>
+</tr>
+</tbody>
+</table>
+<h4 id="manifest-skeleton-complete">Manifest skeleton (complete)</h4>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode xml"><code class="sourceCode xml"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="co">&lt;!-- SMS production baseline. Do NOT include WRITE_SMS.</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="co">     INTERNET / ACCESS_NETWORK_STATE / FOREGROUND_SERVICE* land with MMS (PR 12–13), not here. --&gt;</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">uses-permission</span><span class="ot"> android:name=</span><span class="st">&quot;android.permission.SEND_SMS&quot;</span> /&gt;</span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">uses-permission</span><span class="ot"> android:name=</span><span class="st">&quot;android.permission.RECEIVE_SMS&quot;</span> /&gt;</span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">uses-permission</span><span class="ot"> android:name=</span><span class="st">&quot;android.permission.READ_SMS&quot;</span> /&gt;</span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">uses-permission</span><span class="ot"> android:name=</span><span class="st">&quot;android.permission.RECEIVE_MMS&quot;</span> /&gt;</span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">uses-permission</span><span class="ot"> android:name=</span><span class="st">&quot;android.permission.RECEIVE_WAP_PUSH&quot;</span> /&gt;</span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">uses-permission</span><span class="ot"> android:name=</span><span class="st">&quot;android.permission.READ_PHONE_STATE&quot;</span> /&gt;</span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">uses-permission</span><span class="ot"> android:name=</span><span class="st">&quot;android.permission.READ_PHONE_NUMBERS&quot;</span> /&gt;</span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">uses-permission</span><span class="ot"> android:name=</span><span class="st">&quot;android.permission.READ_CONTACTS&quot;</span> /&gt;</span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">uses-permission</span><span class="ot"> android:name=</span><span class="st">&quot;android.permission.POST_NOTIFICATIONS&quot;</span> /&gt;</span>
+<span id="cb4-12"><a href="#cb4-12" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">uses-permission</span><span class="ot"> android:name=</span><span class="st">&quot;android.permission.RECEIVE_BOOT_COMPLETED&quot;</span> /&gt;</span>
+<span id="cb4-13"><a href="#cb4-13" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">uses-permission</span><span class="ot"> android:name=</span><span class="st">&quot;android.permission.WAKE_LOCK&quot;</span> /&gt;</span>
+<span id="cb4-14"><a href="#cb4-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-15"><a href="#cb4-15" aria-hidden="true" tabindex="-1"></a><span class="co">&lt;!-- === MMS product flavor / PR 12+ only (not in SMS-only production APK) ===</span></span>
+<span id="cb4-16"><a href="#cb4-16" aria-hidden="true" tabindex="-1"></a><span class="co">&lt;uses-permission android:name=&quot;android.permission.INTERNET&quot; /&gt;</span></span>
+<span id="cb4-17"><a href="#cb4-17" aria-hidden="true" tabindex="-1"></a><span class="co">&lt;uses-permission android:name=&quot;android.permission.ACCESS_NETWORK_STATE&quot; /&gt;</span></span>
+<span id="cb4-18"><a href="#cb4-18" aria-hidden="true" tabindex="-1"></a><span class="co">&lt;uses-permission android:name=&quot;android.permission.FOREGROUND_SERVICE&quot; /&gt;</span></span>
+<span id="cb4-19"><a href="#cb4-19" aria-hidden="true" tabindex="-1"></a><span class="co">&lt;uses-permission android:name=&quot;android.permission.FOREGROUND_SERVICE_DATA_SYNC&quot; /&gt;</span></span>
+<span id="cb4-20"><a href="#cb4-20" aria-hidden="true" tabindex="-1"></a><span class="co">--&gt;</span></span>
+<span id="cb4-21"><a href="#cb4-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-22"><a href="#cb4-22" aria-hidden="true" tabindex="-1"></a>&lt;<span class="kw">application</span> <span class="er">...</span>&gt;</span>
+<span id="cb4-23"><a href="#cb4-23" aria-hidden="true" tabindex="-1"></a>  <span class="co">&lt;!-- 1) Inbound SMS (default app exclusive) --&gt;</span></span>
+<span id="cb4-24"><a href="#cb4-24" aria-hidden="true" tabindex="-1"></a>  &lt;<span class="kw">receiver</span></span>
+<span id="cb4-25"><a href="#cb4-25" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:name=</span><span class="st">&quot;.telephony.SmsDeliverReceiver&quot;</span></span>
+<span id="cb4-26"><a href="#cb4-26" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:permission=</span><span class="st">&quot;android.permission.BROADCAST_SMS&quot;</span></span>
+<span id="cb4-27"><a href="#cb4-27" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:exported=</span><span class="st">&quot;true&quot;</span>&gt;</span>
+<span id="cb4-28"><a href="#cb4-28" aria-hidden="true" tabindex="-1"></a>    &lt;<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-29"><a href="#cb4-29" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">action</span><span class="ot"> android:name=</span><span class="st">&quot;android.provider.Telephony.SMS_DELIVER&quot;</span> /&gt;</span>
+<span id="cb4-30"><a href="#cb4-30" aria-hidden="true" tabindex="-1"></a>    &lt;/<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-31"><a href="#cb4-31" aria-hidden="true" tabindex="-1"></a>  &lt;/<span class="kw">receiver</span>&gt;</span>
+<span id="cb4-32"><a href="#cb4-32" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-33"><a href="#cb4-33" aria-hidden="true" tabindex="-1"></a>  <span class="co">&lt;!-- 2) Inbound MMS WAP push (default app exclusive; stub OK while mms_enabled=false) --&gt;</span></span>
+<span id="cb4-34"><a href="#cb4-34" aria-hidden="true" tabindex="-1"></a>  &lt;<span class="kw">receiver</span></span>
+<span id="cb4-35"><a href="#cb4-35" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:name=</span><span class="st">&quot;.telephony.MmsWapPushReceiver&quot;</span></span>
+<span id="cb4-36"><a href="#cb4-36" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:permission=</span><span class="st">&quot;android.permission.BROADCAST_WAP_PUSH&quot;</span></span>
+<span id="cb4-37"><a href="#cb4-37" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:exported=</span><span class="st">&quot;true&quot;</span>&gt;</span>
+<span id="cb4-38"><a href="#cb4-38" aria-hidden="true" tabindex="-1"></a>    &lt;<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-39"><a href="#cb4-39" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">action</span><span class="ot"> android:name=</span><span class="st">&quot;android.provider.Telephony.WAP_PUSH_DELIVER&quot;</span> /&gt;</span>
+<span id="cb4-40"><a href="#cb4-40" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:mimeType=</span><span class="st">&quot;application/vnd.wap.mms-message&quot;</span> /&gt;</span>
+<span id="cb4-41"><a href="#cb4-41" aria-hidden="true" tabindex="-1"></a>    &lt;/<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-42"><a href="#cb4-42" aria-hidden="true" tabindex="-1"></a>  &lt;/<span class="kw">receiver</span>&gt;</span>
+<span id="cb4-43"><a href="#cb4-43" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-44"><a href="#cb4-44" aria-hidden="true" tabindex="-1"></a>  <span class="co">&lt;!-- 3) Compose eligibility: SENDTO + schemes ONLY (do not pack ACTION_SEND here) --&gt;</span></span>
+<span id="cb4-45"><a href="#cb4-45" aria-hidden="true" tabindex="-1"></a>  &lt;<span class="kw">activity</span></span>
+<span id="cb4-46"><a href="#cb4-46" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:name=</span><span class="st">&quot;.ui.MainActivity&quot;</span></span>
+<span id="cb4-47"><a href="#cb4-47" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:exported=</span><span class="st">&quot;true&quot;</span></span>
+<span id="cb4-48"><a href="#cb4-48" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:launchMode=</span><span class="st">&quot;singleTop&quot;</span>&gt;</span>
+<span id="cb4-49"><a href="#cb4-49" aria-hidden="true" tabindex="-1"></a>    &lt;<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-50"><a href="#cb4-50" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">action</span><span class="ot"> android:name=</span><span class="st">&quot;android.intent.action.MAIN&quot;</span> /&gt;</span>
+<span id="cb4-51"><a href="#cb4-51" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">category</span><span class="ot"> android:name=</span><span class="st">&quot;android.intent.category.LAUNCHER&quot;</span> /&gt;</span>
+<span id="cb4-52"><a href="#cb4-52" aria-hidden="true" tabindex="-1"></a>    &lt;/<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-53"><a href="#cb4-53" aria-hidden="true" tabindex="-1"></a>    <span class="co">&lt;!-- Default-SMS eligibility filter --&gt;</span></span>
+<span id="cb4-54"><a href="#cb4-54" aria-hidden="true" tabindex="-1"></a>    &lt;<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-55"><a href="#cb4-55" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">action</span><span class="ot"> android:name=</span><span class="st">&quot;android.intent.action.SENDTO&quot;</span> /&gt;</span>
+<span id="cb4-56"><a href="#cb4-56" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">category</span><span class="ot"> android:name=</span><span class="st">&quot;android.intent.category.DEFAULT&quot;</span> /&gt;</span>
+<span id="cb4-57"><a href="#cb4-57" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">category</span><span class="ot"> android:name=</span><span class="st">&quot;android.intent.category.BROWSABLE&quot;</span> /&gt;</span>
+<span id="cb4-58"><a href="#cb4-58" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:scheme=</span><span class="st">&quot;sms&quot;</span> /&gt;</span>
+<span id="cb4-59"><a href="#cb4-59" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:scheme=</span><span class="st">&quot;smsto&quot;</span> /&gt;</span>
+<span id="cb4-60"><a href="#cb4-60" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:scheme=</span><span class="st">&quot;mms&quot;</span> /&gt;</span>
+<span id="cb4-61"><a href="#cb4-61" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:scheme=</span><span class="st">&quot;mmsto&quot;</span> /&gt;</span>
+<span id="cb4-62"><a href="#cb4-62" aria-hidden="true" tabindex="-1"></a>    &lt;/<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-63"><a href="#cb4-63" aria-hidden="true" tabindex="-1"></a>    <span class="co">&lt;!-- Share-to: separate SEND + MIME filter(s) --&gt;</span></span>
+<span id="cb4-64"><a href="#cb4-64" aria-hidden="true" tabindex="-1"></a>    &lt;<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-65"><a href="#cb4-65" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">action</span><span class="ot"> android:name=</span><span class="st">&quot;android.intent.action.SEND&quot;</span> /&gt;</span>
+<span id="cb4-66"><a href="#cb4-66" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">category</span><span class="ot"> android:name=</span><span class="st">&quot;android.intent.category.DEFAULT&quot;</span> /&gt;</span>
+<span id="cb4-67"><a href="#cb4-67" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:mimeType=</span><span class="st">&quot;text/plain&quot;</span> /&gt;</span>
+<span id="cb4-68"><a href="#cb4-68" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:mimeType=</span><span class="st">&quot;image/*&quot;</span> /&gt;</span>
+<span id="cb4-69"><a href="#cb4-69" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:mimeType=</span><span class="st">&quot;video/*&quot;</span> /&gt;</span>
+<span id="cb4-70"><a href="#cb4-70" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:mimeType=</span><span class="st">&quot;audio/*&quot;</span> /&gt;</span>
+<span id="cb4-71"><a href="#cb4-71" aria-hidden="true" tabindex="-1"></a>    &lt;/<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-72"><a href="#cb4-72" aria-hidden="true" tabindex="-1"></a>  &lt;/<span class="kw">activity</span>&gt;</span>
+<span id="cb4-73"><a href="#cb4-73" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-74"><a href="#cb4-74" aria-hidden="true" tabindex="-1"></a>  <span class="co">&lt;!-- 4) Headless quick reply --&gt;</span></span>
+<span id="cb4-75"><a href="#cb4-75" aria-hidden="true" tabindex="-1"></a>  &lt;<span class="kw">service</span></span>
+<span id="cb4-76"><a href="#cb4-76" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:name=</span><span class="st">&quot;.telephony.HeadlessSmsSendService&quot;</span></span>
+<span id="cb4-77"><a href="#cb4-77" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:permission=</span><span class="st">&quot;android.permission.SEND_RESPOND_VIA_MESSAGE&quot;</span></span>
+<span id="cb4-78"><a href="#cb4-78" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:exported=</span><span class="st">&quot;true&quot;</span>&gt;</span>
+<span id="cb4-79"><a href="#cb4-79" aria-hidden="true" tabindex="-1"></a>    &lt;<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-80"><a href="#cb4-80" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">action</span><span class="ot"> android:name=</span><span class="st">&quot;android.intent.action.RESPOND_VIA_MESSAGE&quot;</span> /&gt;</span>
+<span id="cb4-81"><a href="#cb4-81" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">category</span><span class="ot"> android:name=</span><span class="st">&quot;android.intent.category.DEFAULT&quot;</span> /&gt;</span>
+<span id="cb4-82"><a href="#cb4-82" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:scheme=</span><span class="st">&quot;sms&quot;</span> /&gt;</span>
+<span id="cb4-83"><a href="#cb4-83" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:scheme=</span><span class="st">&quot;smsto&quot;</span> /&gt;</span>
+<span id="cb4-84"><a href="#cb4-84" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:scheme=</span><span class="st">&quot;mms&quot;</span> /&gt;</span>
+<span id="cb4-85"><a href="#cb4-85" aria-hidden="true" tabindex="-1"></a>      &lt;<span class="kw">data</span><span class="ot"> android:scheme=</span><span class="st">&quot;mmsto&quot;</span> /&gt;</span>
+<span id="cb4-86"><a href="#cb4-86" aria-hidden="true" tabindex="-1"></a>    &lt;/<span class="kw">intent-filter</span>&gt;</span>
+<span id="cb4-87"><a href="#cb4-87" aria-hidden="true" tabindex="-1"></a>  &lt;/<span class="kw">service</span>&gt;</span>
+<span id="cb4-88"><a href="#cb4-88" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-89"><a href="#cb4-89" aria-hidden="true" tabindex="-1"></a>  <span class="co">&lt;!-- === MMS PR 13+: long download/send FGS (not in SMS-only APK) ===</span></span>
+<span id="cb4-90"><a href="#cb4-90" aria-hidden="true" tabindex="-1"></a><span class="co">  &lt;service</span></span>
+<span id="cb4-91"><a href="#cb4-91" aria-hidden="true" tabindex="-1"></a><span class="co">      android:name=&quot;.telephony.MmsForegroundService&quot;</span></span>
+<span id="cb4-92"><a href="#cb4-92" aria-hidden="true" tabindex="-1"></a><span class="co">      android:exported=&quot;false&quot;</span></span>
+<span id="cb4-93"><a href="#cb4-93" aria-hidden="true" tabindex="-1"></a><span class="co">      android:foregroundServiceType=&quot;dataSync&quot; /&gt;</span></span>
+<span id="cb4-94"><a href="#cb4-94" aria-hidden="true" tabindex="-1"></a><span class="co">  --&gt;</span></span>
+<span id="cb4-95"><a href="#cb4-95" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-96"><a href="#cb4-96" aria-hidden="true" tabindex="-1"></a>  &lt;<span class="kw">provider</span></span>
+<span id="cb4-97"><a href="#cb4-97" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:name=</span><span class="st">&quot;androidx.core.content.FileProvider&quot;</span></span>
+<span id="cb4-98"><a href="#cb4-98" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:authorities=</span><span class="st">&quot;${applicationId}.fileprovider&quot;</span></span>
+<span id="cb4-99"><a href="#cb4-99" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:exported=</span><span class="st">&quot;false&quot;</span></span>
+<span id="cb4-100"><a href="#cb4-100" aria-hidden="true" tabindex="-1"></a><span class="ot">      android:grantUriPermissions=</span><span class="st">&quot;true&quot;</span>&gt;</span>
+<span id="cb4-101"><a href="#cb4-101" aria-hidden="true" tabindex="-1"></a>    &lt;<span class="kw">meta-data</span></span>
+<span id="cb4-102"><a href="#cb4-102" aria-hidden="true" tabindex="-1"></a><span class="ot">        android:name=</span><span class="st">&quot;android.support.FILE_PROVIDER_PATHS&quot;</span></span>
+<span id="cb4-103"><a href="#cb4-103" aria-hidden="true" tabindex="-1"></a><span class="ot">        android:resource=</span><span class="st">&quot;@xml/file_paths&quot;</span> /&gt;</span>
+<span id="cb4-104"><a href="#cb4-104" aria-hidden="true" tabindex="-1"></a>  &lt;/<span class="kw">provider</span>&gt;</span>
+<span id="cb4-105"><a href="#cb4-105" aria-hidden="true" tabindex="-1"></a>&lt;/<span class="kw">application</span>&gt;</span></code></pre></div>
+<p><code>file_paths.xml</code> must expose <strong>only</strong>
+<code>files/mms/</code> (and optionally <code>cache/share/</code>),
+never the whole files dir.</p>
+<p><strong>Manifest phasing:</strong> SMS production (PR 1–11) ships
+without <code>INTERNET</code> / FGS. PR 12 adds <code>INTERNET</code> +
+<code>ACCESS_NETWORK_STATE</code> with privacy About copy. PR 13 enables
+<code>FOREGROUND_SERVICE*</code> + <code>MmsForegroundService</code>
+when download/send uses FGS. If a product flavor merges all modules
+early, use Gradle manifest placeholders / product flavors so SMS-only
+release builds strip network perms.</p>
+<p>Optional observer: do <strong>not</strong> rely on
+<code>SMS_RECEIVED</code> for primary ingest when we are default;
+<code>SMS_DELIVER</code> is authoritative.</p>
+<h4 id="role-acquisition-ux">Role acquisition UX</h4>
+<pre class="mermaid"><code>sequenceDiagram
+  participant U as User
+  participant App as srw-sms
+  participant RM as RoleManager / Settings
+  participant PM as PermissionController
+
+  U-&gt;&gt;App: First launch
+  App-&gt;&gt;App: Check RoleManager.isRoleHeld(ROLE_SMS)
+  alt Not default
+    App-&gt;&gt;U: Blocking onboarding: Set as default SMS app
+    U-&gt;&gt;App: Tap Continue
+    App-&gt;&gt;RM: createRequestRoleIntent(ROLE_SMS)
+    RM-&gt;&gt;U: System role dialog
+    U-&gt;&gt;RM: Accept
+    RM-&gt;&gt;App: RESULT_OK
+  end
+  App-&gt;&gt;PM: Request SMS perms, READ_CONTACTS, POST_NOTIFICATIONS
+  Note over App,PM: Play policy: default role BEFORE SMS permissions
+  App-&gt;&gt;App: Start SMS import worker single-flight
+  App-&gt;&gt;U: Main folder UI</code></pre>
+<p><strong>API strategy:</strong></p>
+<ul>
+<li><strong>API 29+:</strong>
+<code>RoleManager.isRoleAvailable(ROLE_SMS)</code>,
+<code>isRoleHeld</code>,
+<code>createRequestRoleIntent(ROLE_SMS)</code>.</li>
+<li><strong>Fallback check:</strong>
+<code>Telephony.Sms.getDefaultSmsPackage(context) == packageName</code>.</li>
+<li><strong>Legacy intent:</strong>
+<code>Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT</code> +
+<code>EXTRA_PACKAGE_NAME</code>.</li>
+</ul>
+<p><strong>Onboarding / not-default mode (operability):</strong></p>
+<table>
+<colgroup>
+<col style="width: 41%" />
+<col style="width: 58%" />
+</colgroup>
+<thead>
+<tr>
+<th>State</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Never default</td>
+<td>Block send/compose; onboarding CTA; receivers stub no-op safely;
+Room empty or prior data read-only</td>
+</tr>
+<tr>
+<td>Was default, role lost</td>
+<td>Freeze provider writes; banner “Restore default SMS app”; keep Room
+readable; cancel pending MMS workers; diagnostics
+<code>isDefault=false</code></td>
+</tr>
+<tr>
+<td>Role re-acquired</td>
+<td>Full reconcile: import catch-up by <code>max(provider.date)</code>,
+resume observers, re-enable send</td>
+</tr>
+<tr>
+<td>Default, MMS flag off</td>
+<td>SMS full; WAP receiver persists notification as “MMS disabled” or
+queues if flag flips</td>
+</tr>
+</tbody>
+</table>
+<p>Play core-functionality: app’s <strong>primary purpose</strong> is
+send/receive SMS (and MMS when enabled).</p>
+<h4 id="provider-write-responsibilities-when-default">Provider write
+responsibilities (when default)</h4>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Provider URI (conceptual)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Inbound SMS</td>
+<td><code>content://sms/inbox</code></td>
+</tr>
+<tr>
+<td>Outbound SMS</td>
+<td><code>content://sms/outbox</code> → <code>sent</code></td>
+</tr>
+<tr>
+<td>Drafts</td>
+<td><code>content://sms/draft</code></td>
+</tr>
+<tr>
+<td>MMS</td>
+<td><code>content://mms</code> + <code>mms/part</code> +
+<code>mms/addr</code></td>
+</tr>
+<tr>
+<td>Read/seen</td>
+<td>Update message + conversations</td>
+</tr>
+<tr>
+<td>Deletes</td>
+<td>Delete provider <strong>and</strong> Room</td>
+</tr>
+</tbody>
+</table>
+<p>Room is UX SoT for folders, spam, notification bookkeeping. Provider
+IDs stored as <code>providerSmsId</code> / <code>providerMmsId</code> /
+<code>providerThreadId</code>.</p>
+<hr />
+<h3 id="dual-write-saga-failure-handling">Dual-write saga &amp; failure
+handling</h3>
+<h4 id="normative-durability-rule-exclusive-sms_deliver">Normative
+durability rule (exclusive <code>SMS_DELIVER</code>)</h4>
+<p>Because <code>SMS_DELIVER</code> is delivered <strong>only</strong>
+to the default SMS app, <strong>this process is the sole owner of the
+inbound payload</strong>. Losing it before durable storage means the
+message is gone forever.</p>
+<p><strong>Rule (must not be weakened):</strong></p>
+<ol type="1">
+<li><strong>Always</strong> persist full message content (body, address,
+timestamps, subId, PDU hash / raw PDUs if available) in Room (or an
+equivalent durable pending queue that holds the full payload)
+<strong>before finishing the receiver</strong>, regardless of provider
+insert outcome.</li>
+<li>Best-effort insert into the Telephony provider; on success store
+<code>providerSmsId</code> and clear
+<code>needsProviderSync</code>.</li>
+<li>On provider failure: set <code>needsProviderSync=true</code>,
+enqueue <code>ProviderWriteWorker</code> (retry 3× with backoff), still
+classify, still recompute folder, still notify. Metric
+<code>provider_write_fail</code>.</li>
+<li><strong>Never</strong> interpret “provider is interop truth” as
+“skip Room until provider succeeds.” Provider-first ordering is for
+<em>successful</em> dual-write bookkeeping, not for durability
+gating.</li>
+</ol>
+<p>“Prefer provider first” means: <em>try</em> provider insert before or
+alongside Room for interop visibility when both can succeed—not “defer
+or skip Room.”</p>
+<h4 id="inbound-sms-saga-normative">Inbound SMS saga (normative)</h4>
+<pre class="mermaid"><code>sequenceDiagram
+  participant Rx as SmsDeliverReceiver
+  participant UC as IngestSmsUseCase
+  participant Prov as TelephonySmsWriter
+  participant Repo as MessageRepository
+  participant Cl as SpamClassifier
+  participant Fr as FolderRouter
+  participant N as Notifier
+
+  Rx-&gt;&gt;UC: ingest(parsed, idempotencyKey)
+  UC-&gt;&gt;Repo: findByIdempotencyKey → if exists, return early
+  UC-&gt;&gt;Cl: classify within budget fail-open
+  UC-&gt;&gt;Prov: insertInbox best-effort
+  alt provider insert fails
+    Note over UC,Repo: still Room-persist full payload
+    UC-&gt;&gt;Repo: upsertInbound providerId=null needsProviderSync=true
+    UC-&gt;&gt;Repo: enqueue ProviderWriteWorker full payload
+  else provider insert OK
+    UC-&gt;&gt;Repo: self_write_log + upsertInbound with providerId
+  end
+  alt Room fails after provider success
+    UC-&gt;&gt;Repo: enqueue ReconcileByProviderId(providerId) + durable fallback file if needed
+  end
+  UC-&gt;&gt;Fr: recomputeThreadFolder
+  UC-&gt;&gt;N: onNewMessage single-thread dispatcher
+  Note over Rx: finish only after durable Room (or pending queue) write succeeded</code></pre>
+<table>
+<colgroup>
+<col style="width: 41%" />
+<col style="width: 29%" />
+<col style="width: 29%" />
+</colgroup>
+<thead>
+<tr>
+<th>Step failure</th>
+<th>Severity</th>
+<th>Recovery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Provider insert fails</strong></td>
+<td>High</td>
+<td><strong>Mandatory Room (or durable full-payload queue)
+write</strong> with <code>providerId=null</code>,
+<code>needsProviderSync=true</code>; enqueue
+<code>ProviderWriteWorker</code> retry (3×) carrying full message
+content; classify + folder + notify as normal; metric
+<code>provider_write_fail</code>. Message may be missing from system
+provider until retry succeeds.</td>
+</tr>
+<tr>
+<td>Room fails after provider OK</td>
+<td>High</td>
+<td>Persist providerId in <code>pending_reconcile</code> (and a tiny
+durable side file if Room is completely unavailable);
+<code>ReconcileWorker</code> loads provider row → Room. Receiver should
+still attempt emergency durable write of PDUs to app files if Room
+insert throws.</td>
+</tr>
+<tr>
+<td>Room fails and provider failed</td>
+<td>Critical</td>
+<td>Write raw PDUs + metadata to
+<code>files/pending_sms/{idempotencyKey}.bin</code> before
+<code>finish()</code>; <code>PendingSmsDrainWorker</code> on next start
+inserts Room then provider.</td>
+</tr>
+<tr>
+<td>Process death mid-saga</td>
+<td>Medium</td>
+<td>Durable Room/pending file is source of recovery. Provider row
+without Room → reconcile. Room with <code>needsProviderSync</code> →
+retry provider.</td>
+</tr>
+<tr>
+<td>Duplicate deliver</td>
+<td>Medium</td>
+<td>Idempotency key unique index; second insert no-ops</td>
+</tr>
+<tr>
+<td><strong>Delete in app</strong></td>
+<td>Medium</td>
+<td><strong>Provider delete first</strong> while default (interop). On
+provider success: Room delete + <code>self_write_log</code>. On provider
+failure: <strong>do not remove Room row yet</strong>—mark
+<code>pending_provider_delete</code> and keep UX tombstone
+<strong>or</strong> Room-delete only after recording
+<code>pending_provider_delete</code> with full provider id
+<strong>before</strong> Room delete (see Delete saga below).</td>
+</tr>
+<tr>
+<td>Mark read in app</td>
+<td>Low</td>
+<td>Room read flags + provider update; Room wins for UX badges if
+provider fails</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Conflict rule (refined):</strong></p>
+<ul>
+<li>While default: provider is interop truth for <em>what other apps
+see</em>; Room is truth for <em>UX fields</em> (folder, spam, overrides,
+rate state).</li>
+<li><strong>Inbound exclusive path:</strong> Room (or durable pending)
+is truth for <em>whether we still have the message</em> after
+<code>SMS_DELIVER</code>. A provider-only existence check must not
+re-create a user-deleted message (see observer gates).</li>
+<li>On reconcile from provider → Room: never wipe
+<code>folderOverride</code> / <code>isSpam</code>. <strong>Skip</strong>
+any provider id listed in <code>pending_provider_delete</code>.</li>
+</ul>
+<h4 id="delete-saga-normative-prevents-resurrection">Delete saga
+(normative — prevents resurrection)</h4>
+<p>Preferred order while holding default SMS role:</p>
+<pre class="text"><code>1. If message.providerSmsId != null:
+     try provider delete
+     on success: self_write_log(DELETE, providerSmsId); Room delete; clear any pending_provider_delete
+     on failure: insert pending_provider_delete(providerSmsId, roomMessageId, enqueuedAt);
+                 optionally Room soft-delete (deleted=true, hidden in UI) OR hard-delete Room
+                 BUT pending_provider_delete row MUST remain with providerSmsId
+                 enqueue ProviderDeleteWorker
+2. If providerSmsId == null (never synced): Room delete only; cancel needsProviderSync insert worker</code></pre>
+<p><strong>v1 choice:</strong> After failed provider delete,
+<strong>hard-delete from Room for UX</strong> <em>only if</em>
+<code>pending_provider_delete(provider_id)</code> was written first.
+Soft-delete (<code>deleted=true</code>) is acceptable alternative and
+slightly safer for undo; either way the gate is the pending table, not
+soft-delete alone.</p>
+<h4 id="idempotency-key">Idempotency key</h4>
+<p>Do <strong>not</strong> rely only on
+<code>(address, date, body, subId)</code>.</p>
+<p><strong>Primary key (preferred):</strong></p>
+<pre><code>sha256( subscriptionId | originatingAddress | serviceCenter | timestampMillis
+        | body | pduBlobSha256OrEmpty | format )</code></pre>
+<ul>
+<li>Include raw PDU bytes hash when available from intent extras
+(<code>pdus</code>).</li>
+<li>Unique index on <code>messages.idempotency_key</code>.</li>
+<li>After successful provider insert, also unique index on
+<code>provider_sms_id</code> (non-null).</li>
+</ul>
+<h4 id="self-write-echo-suppression-observer-import-gates">Self-write
+echo suppression &amp; observer / import gates</h4>
+<p>Room tables:</p>
+<ul>
+<li><code>self_write_log(provider_uri, provider_id, op, created_elapsed)</code>
+TTL ~5 minutes — inserts/updates/deletes we performed.</li>
+<li><code>pending_provider_delete(provider_id PRIMARY KEY, room_message_id?, enqueued_at, attempts)</code>
+— durable until provider delete succeeds.</li>
+</ul>
+<p><strong>Normative ContentObserver / import / catch-up filter</strong>
+for each provider row id <code>P</code>:</p>
+<pre class="text"><code>if P in self_write_log (recent) → skip (echo)
+if P in pending_provider_delete → skip upsert; ensure ProviderDeleteWorker scheduled; do NOT re-insert into Room
+else → pull delta / upsert Room</code></pre>
+<ul>
+<li><strong>Persisted</strong> gates, not only in-memory, so process
+death does not thrash import or resurrect deletes.</li>
+<li><code>ProviderDeleteWorker</code>: retry provider delete; on success
+remove <code>pending_provider_delete</code> and ensure Room row
+absent.</li>
+<li><strong>Acceptance test (PR 5/7):</strong> delete message while
+provider delete is forced to fail → message stays absent from UX after
+observer tick and after import catch-up;
+<code>pending_provider_delete</code> non-empty until provider
+succeeds.</li>
+</ul>
+<hr />
+<h3 id="sms-receive-send-pipeline">SMS receive / send pipeline</h3>
+<h4 id="receive-sms_deliver">Receive (<code>SMS_DELIVER</code>)</h4>
+<p><strong>Time budget:</strong> Receiver <code>goAsync()</code>; total
+critical path target <strong>&lt; 1s</strong> typical, hard stop before
+ANR (~5s). Classification ≤ <strong>100ms</strong> (KD-19). Never run
+bulk reclassify on receive path.</p>
+<p><strong>Implementation notes:</strong></p>
+<ul>
+<li>Parse with
+<code>Telephony.Sms.Intents.getMessagesFromIntent(intent)</code>.</li>
+<li><strong>Subscription ID extraction order</strong> (normative;
+unit-test with fixture intents):</li>
+</ul>
+<div class="sourceCode" id="cb10"><pre
+class="sourceCode kotlin"><code class="sourceCode kotlin"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="kw">fun</span> <span class="fu">extractSubscriptionId</span><span class="op">(</span><span class="va">intent</span><span class="op">:</span> <span class="dt">Intent</span><span class="op">):</span> <span class="dt">Int</span> <span class="op">{</span></span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a>  <span class="co">// 1) Official / common extras (API 22+)</span></span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a>  intent<span class="op">.</span>getIntExtra<span class="op">(</span><span class="st">&quot;subscription&quot;</span><span class="op">,</span> SubscriptionManager<span class="op">.</span>INVALID_SUBSCRIPTION_ID<span class="op">)</span></span>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a>    <span class="op">.</span>takeIf <span class="op">{</span> it <span class="op">!=</span> SubscriptionManager<span class="op">.</span>INVALID_SUBSCRIPTION_ID <span class="op">}?.</span>let <span class="op">{</span> <span class="kw">return</span> it <span class="op">}</span></span>
+<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a>  <span class="co">// 2) Telephony extra used on many OEMs / docs</span></span>
+<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a>  intent<span class="op">.</span>getIntExtra<span class="op">(</span><span class="st">&quot;android.telephony.extra.SUBSCRIPTION_INDEX&quot;</span><span class="op">,</span></span>
+<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a>      SubscriptionManager<span class="op">.</span>INVALID_SUBSCRIPTION_ID<span class="op">)</span></span>
+<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a>    <span class="op">.</span>takeIf <span class="op">{</span> it <span class="op">!=</span> SubscriptionManager<span class="op">.</span>INVALID_SUBSCRIPTION_ID <span class="op">}?.</span>let <span class="op">{</span> <span class="kw">return</span> it <span class="op">}</span></span>
+<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a>  <span class="co">// 3) Some devices</span></span>
+<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a>  intent<span class="op">.</span>getIntExtra<span class="op">(</span>SubscriptionManager<span class="op">.</span>EXTRA_SUBSCRIPTION_INDEX<span class="op">,</span></span>
+<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a>      SubscriptionManager<span class="op">.</span>INVALID_SUBSCRIPTION_ID<span class="op">)</span></span>
+<span id="cb10-12"><a href="#cb10-12" aria-hidden="true" tabindex="-1"></a>    <span class="op">.</span>takeIf <span class="op">{</span> it <span class="op">!=</span> SubscriptionManager<span class="op">.</span>INVALID_SUBSCRIPTION_ID <span class="op">}?.</span>let <span class="op">{</span> <span class="kw">return</span> it <span class="op">}</span></span>
+<span id="cb10-13"><a href="#cb10-13" aria-hidden="true" tabindex="-1"></a>  <span class="co">// 4) Fallback: default SMS subscription</span></span>
+<span id="cb10-14"><a href="#cb10-14" aria-hidden="true" tabindex="-1"></a>  <span class="kw">return</span> SubscriptionManager<span class="op">.</span>getDefaultSmsSubscriptionId<span class="op">()</span></span>
+<span id="cb10-15"><a href="#cb10-15" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<ul>
+<li><strong>Multipart:</strong> Prefer framework-concatenated body; else
+buffer <code>(address, refNumber, seqCount, subId)</code> in
+<code>sms_concat_buffer</code> with TTL 10 minutes; emit partial on
+timeout.</li>
+<li>Keep heavy work off the receiver; SMS path should complete
+classify+Room+notify inline when under budget.</li>
+</ul>
+<h4 id="send">Send</h4>
+<div class="sourceCode" id="cb11"><pre
+class="sourceCode kotlin"><code class="sourceCode kotlin"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="kw">interface</span> SmsSender <span class="op">{</span></span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a>  suspend <span class="kw">fun</span> <span class="fu">sendText</span><span class="op">(</span></span>
+<span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a>    <span class="va">addresses</span><span class="op">:</span> <span class="dt">List</span>&lt;<span class="va">String</span>&gt;<span class="op">,</span> <span class="co">// v1: single address for SMS; multi → MMS path</span></span>
+<span id="cb11-4"><a href="#cb11-4" aria-hidden="true" tabindex="-1"></a>    <span class="va">body</span><span class="op">:</span> <span class="dt">String</span><span class="op">,</span></span>
+<span id="cb11-5"><a href="#cb11-5" aria-hidden="true" tabindex="-1"></a>    <span class="va">subscriptionId</span><span class="op">:</span> <span class="dt">Int</span><span class="op">,</span></span>
+<span id="cb11-6"><a href="#cb11-6" aria-hidden="true" tabindex="-1"></a>    <span class="va">threadId</span><span class="op">:</span> <span class="dt">Long</span><span class="op">?,</span></span>
+<span id="cb11-7"><a href="#cb11-7" aria-hidden="true" tabindex="-1"></a>  <span class="op">):</span> <span class="dt">SendResult</span></span>
+<span id="cb11-8"><a href="#cb11-8" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
+<ul>
+<li><code>SmsManager.getSmsManagerForSubscriptionId(subId)</code>.</li>
+<li><code>divideMessage</code> +
+<code>sendMultipartTextMessage</code>.</li>
+<li>Sent/delivered <code>PendingIntent</code>s → status machine
+<code>SENDING → SENT | FAILED | DELIVERED</code>.</li>
+<li>Insert provider outbox/sent as default app; mirror Room; folder via
+normative recompute (outbound not spam-classified).</li>
+</ul>
+<h4 id="segment-counter-ux-v1">Segment counter UX (v1)</h4>
+<ul>
+<li>Compose bar shows <strong>estimated segment count</strong> using the
+same <code>SmsManager.divideMessage(body).size</code> (or equivalent
+encoding-aware helper).</li>
+<li>Display: <code>n segments</code> when <code>n &gt; 1</code>; subtle,
+non-blocking (does not block send).</li>
+<li>GSM-7 vs UCS-2: rely on platform <code>divideMessage</code> rather
+than reimplementing alphabet tables; document that counter matches
+carrier segmentation only approximately when OEM overrides.</li>
+</ul>
+<h4 id="headless-respond-via-message">Headless respond-via-message</h4>
+<p>Implemented with <strong>SMS send PR</strong> (not deferred to MMS):
+read recipients + body from intent, call <code>SmsSender</code>,
+<code>stopSelf</code>. Log failures; no UI. MMS quick-reply is non-goal
+until MMS send works.</p>
+<h4 id="premium-sms-short-code-send">Premium SMS / short-code send</h4>
+<ul>
+<li>System may show premium SMS confirmation dialogs—do not try to
+bypass.</li>
+<li>On <code>RESULT_ERROR_GENERIC_FAILURE</code> / radio errors, surface
+user-visible failure in thread.</li>
+<li>Optional v1.1: confirm dialog before sending to known premium-rate
+patterns—non-goal for v1 beyond system dialogs.</li>
+</ul>
+<hr />
+<h3 id="mms-receive-send-pipeline">MMS receive / send pipeline</h3>
+<p>Highest-risk subsystem. <strong>Success criteria (v1 beta):</strong>
+send/receive text + image MMS on <strong>Pixel + at least one major
+carrier</strong> with mobile data; not universal OEM parity. Proprietary
+carrier RCS/MMS stacks are <strong>out of scope</strong>.</p>
+<h4 id="privacy-internet-normative">Privacy / INTERNET (normative)</h4>
+<ul>
+<li><strong>SMS-only production APK does not declare
+<code>INTERNET</code></strong> (KD-10, KD-18).</li>
+<li>When MMS ships (PR 12+): declare <code>INTERNET</code> +
+<code>ACCESS_NETWORK_STATE</code>.</li>
+<li>Network use <strong>only</strong>: HTTP(S) to carrier MMSC /
+content-location for MMS retrieve/send, plus required
+NotifyResp/Acknowledge transactions.</li>
+<li>No crash analytics, no message upload, no ads SDK.</li>
+<li>Privacy policy and in-app About (required once INTERNET is
+declared): “Network access is used only to transfer MMS through your
+mobile carrier.”</li>
+</ul>
+<h4 id="receive-path">Receive path</h4>
+<pre class="mermaid"><code>flowchart LR
+  WAP[WAP_PUSH_DELIVER] --&gt; ParseNotif[Parse NotificationInd PDU]
+  ParseNotif --&gt; UrlPolicy[Validate content-location URL]
+  UrlPolicy --&gt; InsertNotif[Room mms_pending]
+  InsertNotif --&gt; WM[MmsDownloadWorker]
+  WM --&gt; Bind[requestNetwork MMS/cellular]
+  Bind --&gt; HTTP[HTTP GET via bound network + APN proxy]
+  HTTP --&gt; Ack[NotifyRespInd / AcknowledgeInd]
+  HTTP --&gt; PDU[Parse RetrieveConf]
+  PDU --&gt; Parts[Parts → app files]
+  Parts --&gt; Prov[Write content://mms]
+  Prov --&gt; Room[Room + route + notify]</code></pre>
+<p><strong>Steps:</strong></p>
+<ol type="1">
+<li><code>MmsWapPushReceiver</code>:
+<code>intent.getByteArrayExtra("data")</code> → NotificationInd.</li>
+<li>Extract: transaction id, <strong>content-location URL</strong>,
+size, expiry, <code>subscriptionId</code>.</li>
+<li><strong>URL policy (security):</strong>
+<ul>
+<li>Allow only <code>http</code> and <code>https</code> schemes.</li>
+<li>Reject <code>file</code>, <code>content</code>,
+<code>javascript</code>, custom schemes.</li>
+<li>Reject literals that clearly target link-local / obvious non-carrier
+abuse if easily detectable; do <strong>not</strong> invent a full SSRF
+firewall—carrier URLs vary. Prefer system/carrier download
+patterns.</li>
+</ul></li>
+<li>Persist <code>mms_pending</code>; schedule
+<code>MmsDownloadWorker</code> (network + retry backoff; respect
+expiry).</li>
+<li><strong>Network binding (mandatory attempt):</strong>
+<ul>
+<li><code>ConnectivityManager.requestNetwork</code> with
+<code>NetworkRequest</code> requesting <code>NET_CAPABILITY_MMS</code>
+and/or <code>NET_CAPABILITY_INTERNET</code> +
+<code>TRANSPORT_CELLULAR</code> as fallbacks when MMS cap
+unsupported.</li>
+<li>Bind process/socket to granted <code>Network</code>
+(<code>network.openConnection(url)</code>).</li>
+<li>Per-<code>subscriptionId</code> APN: query
+<code>Telephony.Carriers</code> / subscription-specific APN where
+<code>type</code> includes <code>mms</code>; apply <strong>proxy
+host/port</strong> if present.</li>
+<li>If only Wi-Fi and bind fails: status
+<code>WAITING_FOR_MOBILE_DATA</code>; UX “Enable mobile data to download
+MMS.”</li>
+</ul></li>
+<li>HTTP GET content-location; parse RetrieveConf; extract parts.</li>
+<li>Store under
+<code>files/mms/{messageUuid}/{partIndex}_{safeName}</code>.</li>
+<li>Dual-write provider + Room; spam/folder/notify.</li>
+<li><strong>NotifyRespInd / AcknowledgeInd:</strong> implement and send
+for reliability; treat send failure as soft error after successful
+retrieve (metric <code>mms_ack_fail</code>)—some carriers require
+them.</li>
+</ol>
+<h4 id="send-path">Send path</h4>
+<ol type="1">
+<li>Attachments + recipients; build <code>SendReq</code> (from MSISDN if
+known, to list, subject, parts).</li>
+<li>Size check before send (see limits).</li>
+<li>Outbox provider + Room <code>SENDING</code>.</li>
+<li><code>MmsSendWorker</code>: bind network, POST to MMSC (per sub
+APN), parse <code>SendConf</code>, update status.</li>
+<li>Retry 3–5× with backoff; surface permanent failure in UI.</li>
+</ol>
+<h4 id="product-engineering-limits">Product / engineering limits</h4>
+<table>
+<colgroup>
+<col style="width: 52%" />
+<col style="width: 47%" />
+</colgroup>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>v1 value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Max outbound attachment total</td>
+<td>1 MB default (configurable later; clamp to carrier if known)</td>
+</tr>
+<tr>
+<td>Max single part</td>
+<td>1 MB</td>
+</tr>
+<tr>
+<td>Auto-retrieve</td>
+<td>On on non-roaming; <strong>off by default on roaming</strong>
+(setting)</td>
+</tr>
+<tr>
+<td>Roaming download</td>
+<td>User confirm or manual “Download”</td>
+</tr>
+<tr>
+<td>User-Agent</td>
+<td>Sensible Android MMS UA string; optional UAProf empty/default</td>
+</tr>
+<tr>
+<td>Proxy auth</td>
+<td>Support basic proxy from APN if fields present; else fail
+clearly</td>
+</tr>
+<tr>
+<td>IPv6 MMSC</td>
+<td>Best-effort; log failures</td>
+</tr>
+<tr>
+<td>VPN interference</td>
+<td>Document; try MMS network request which may bypass VPN depending on
+OEM</td>
+</tr>
+<tr>
+<td>Partial download</td>
+<td>If HTTP fails mid-body, retry full get; no partial display</td>
+</tr>
+<tr>
+<td>Dual-SIM MMSC</td>
+<td>Always resolve APN/MMSC for message <code>subscriptionId</code></td>
+</tr>
+<tr>
+<td>Group MMS without data</td>
+<td>Fail with mobile-data CTA (carriers may also offer RCS-only
+group—out of scope)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Libraries:</strong> Vendor AOSP-derived MMS PDU codec under
+<code>telephony/mms/</code>. Do not reimplement BER from scratch.
+Transport (HTTP + bind + APN) is first-party code.</p>
+<h4 id="mms-pr-split-see-pr-plan">MMS PR split (see PR Plan)</h4>
+<p>Notification persist → download+bind → provider write+UI attachments
+→ send → group compose. Not two mega-PRs.</p>
+<hr />
+<h3 id="conversation-model">Conversation model</h3>
+<h4 id="entities">Entities</h4>
+<pre class="text"><code>Thread
+  id (Room PK)
+  providerThreadId (nullable until known)
+  normalizedAddressKey  // sorted normalized addresses joined by \u001F
+  participantCount
+  isGroup
+  snippet
+  lastMessageTimestamp
+  lastInboundTimestamp
+  folder: SPAM | CONTACTS | INBOX
+  folderOverride: SPAM | CONTACTS | INBOX | null  // sticky when non-null
+  unreadCount
+  archived (optional v1)
+  notificationMutedUntilEpochMillis: Long?  // wall clock only (System.currentTimeMillis); null = not muted
+                                            // NEVER store elapsedRealtime here — rate intervals use a separate table
+
+ThreadParticipant   // current roster (mutable)
+  threadId, address, contactId?, displayNameCache, photoUriCache
+
+Message
+  id
+  threadId
+  providerSmsId / providerMmsId
+  idempotencyKey
+  type: SMS | MMS
+  direction: IN | OUT
+  senderAddress       // ALWAYS set for inbound (group: PDU from / first non-self)
+  body
+  subject
+  timestamp
+  subscriptionId
+  status
+  read, seen
+  spamMatchedRuleId?
+  isSpam: Boolean
+  needsProviderSync: Boolean
+
+Attachment
+  id, messageId, mimeType, relativePath, width, height, sizeBytes, contentId</code></pre>
+<p><strong>Per-message <code>senderAddress</code> is immutable
+history.</strong> <code>ThreadParticipant</code> is the
+<strong>current</strong> roster for display and
+<code>hasKnownContact</code>; it may change when contacts change or
+group membership updates. Do not rely on participants alone to
+reconstruct who sent an old message.</p>
+<h4 id="threading-algorithm">Threading algorithm</h4>
+<ol type="1">
+<li>Normalize addresses: <code>PhoneNumberUtils</code> / libphonenumber
+with device country; short codes and alphanumeric senders
+<strong>as-is</strong> (no forced E.164).</li>
+<li>Prefer <code>Telephony.Threads.getOrCreateThreadId</code> for
+provider interop when default.</li>
+<li>Room: store <code>providerThreadId</code> as join key when
+present.</li>
+<li><code>normalizedAddressKey</code> = sorted unique normalized
+participants joined by <code>\u001F</code> — fallback match during
+import if provider ids differ across OEMs.</li>
+<li>Never merge groups that only share a subset of members.</li>
+<li>If OEM merges threads differently than our key,
+<strong>providerThreadId wins</strong> while default; log divergence
+metric.</li>
+</ol>
+<h4 id="contact-resolution">Contact resolution</h4>
+<ul>
+<li><code>ContactsContract.PhoneLookup</code> / phone data with
+normalized numbers.</li>
+<li>Cache on participants; refresh via throttled ContentObserver.</li>
+<li><strong>Known contact:</strong> non-null <code>contactId</code> for
+a participant, excluding self MSISDN.</li>
+<li>Short codes / alphanumeric: resolve only on exact provider match
+(KD-14).</li>
+<li><strong>READ_CONTACTS denied:</strong>
+<code>hasKnownContact=false</code> always → non-spam goes to Inbox; show
+settings CTA.</li>
+</ul>
+<h4 id="group-messages">Group messages</h4>
+<ul>
+<li>v1: multi-recipient compose → <strong>MMS group</strong>
+(KD-16).</li>
+<li>Inbound group MMS: <code>senderAddress</code> = PDU
+<code>from</code> address (or first non-self addr in
+<code>mms/addr</code> if from missing).</li>
+<li>Spam <code>MatchTarget.SENDER</code> uses
+<strong><code>message.senderAddress</code></strong>, not the whole
+participant list.</li>
+</ul>
+<h4 id="group-routing-examples">Group routing examples</h4>
+<table>
+<colgroup>
+<col style="width: 12%" />
+<col style="width: 30%" />
+<col style="width: 20%" />
+<col style="width: 19%" />
+<col style="width: 18%" />
+</colgroup>
+<thead>
+<tr>
+<th>Scenario</th>
+<th>isSpam (latest inbound)</th>
+<th>hasKnownContact</th>
+<th>folderOverride</th>
+<th>Result folder</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1:1 spam short code</td>
+<td>true</td>
+<td>false</td>
+<td>null</td>
+<td><strong>Spam</strong></td>
+</tr>
+<tr>
+<td>1:1 friend</td>
+<td>false</td>
+<td>true</td>
+<td>null</td>
+<td><strong>Contacts</strong></td>
+</tr>
+<tr>
+<td>Group: you + Alice(contact) + unknown</td>
+<td>false</td>
+<td>true</td>
+<td>null</td>
+<td><strong>Contacts</strong></td>
+</tr>
+<tr>
+<td>Same group; Alice’s number spam-matched as sender</td>
+<td>true</td>
+<td>true</td>
+<td>null</td>
+<td><strong>Spam</strong> (precedence)</td>
+</tr>
+<tr>
+<td>User taps “Not spam” on thread</td>
+<td>—</td>
+<td>true</td>
+<td>CONTACTS</td>
+<td><strong>Contacts</strong> (override sticks)</td>
+</tr>
+<tr>
+<td>New inbound still matches spam rule after “Not spam”</td>
+<td>true</td>
+<td>true</td>
+<td>CONTACTS</td>
+<td><strong>Contacts</strong> until override cleared; message still
+<code>isSpam=true</code></td>
+</tr>
+<tr>
+<td>User “Move to Spam”</td>
+<td>—</td>
+<td>true</td>
+<td>SPAM</td>
+<td><strong>Spam</strong></td>
+</tr>
+<tr>
+<td>Contact deleted from address book</td>
+<td>false</td>
+<td>false</td>
+<td>null</td>
+<td><strong>Inbox</strong> on next recompute (contact observer)</td>
+</tr>
+<tr>
+<td>Contact deleted but override CONTACTS</td>
+<td>false</td>
+<td>false</td>
+<td>CONTACTS</td>
+<td><strong>Contacts</strong> until override cleared</td>
+</tr>
+<tr>
+<td>Outbound-only to unknown (no inbound yet)</td>
+<td>n/a (no inbound)</td>
+<td>false</td>
+<td>null</td>
+<td><strong>Inbox</strong></td>
+</tr>
+<tr>
+<td>Outbound-only to contact</td>
+<td>n/a</td>
+<td>true</td>
+<td>null</td>
+<td><strong>Contacts</strong></td>
+</tr>
+<tr>
+<td>Latest inbound was spam; then user sends outbound</td>
+<td>(latest <strong>inbound</strong> still spam)</td>
+<td>maybe</td>
+<td>null</td>
+<td><strong>Spam</strong> until non-spam inbound or override</td>
+</tr>
+<tr>
+<td>Alphanumeric sender “AMAZON”</td>
+<td>false</td>
+<td>false</td>
+<td>null</td>
+<td><strong>Inbox</strong></td>
+</tr>
+<tr>
+<td>Broadcast short code not a “group”</td>
+<td>false</td>
+<td>false</td>
+<td>null</td>
+<td><strong>Inbox</strong> (1:1 thread)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>“Not spam” semantics (groups and 1:1):</strong></p>
+<ol type="1">
+<li>Set <code>folderOverride = CONTACTS</code> if
+<code>hasKnownContact</code> else <code>INBOX</code>.</li>
+<li>Do <strong>not</strong> auto-disable the matching rule (offer
+optional “Edit rule” snackbar).</li>
+<li>Clear override: Settings on thread → “Use automatic folder” OR
+moving folder manually sets a new override.</li>
+</ol>
+<p><strong>Thrash UX:</strong> If traffic alternates spam/non-spam
+without override, thread <strong>moves folders</strong> with latest
+inbound. Acceptable in v1; user can sticky-override.</p>
+<hr />
+<h3 id="folder-taxonomy-and-routing">Folder taxonomy and routing</h3>
+<h4 id="message-level-classification">Message-level classification</h4>
+<pre><code>inbound only:
+  match = SpamClassifier.classify(senderAddress, body)  // within budget
+  message.isSpam = match != null</code></pre>
+<h4 id="normative-thread-folder-recompute-v1-only-algorithm">Normative
+thread folder recompute (v1 — only algorithm)</h4>
+<div class="sourceCode" id="cb15"><pre
+class="sourceCode kotlin"><code class="sourceCode kotlin"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="kw">fun</span> <span class="fu">recomputeThreadFolder</span><span class="op">(</span></span>
+<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a>  <span class="va">thread</span><span class="op">:</span> <span class="dt">Thread</span><span class="op">,</span></span>
+<span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a>  <span class="va">participants</span><span class="op">:</span> <span class="dt">List</span>&lt;<span class="va">Participant</span>&gt;<span class="op">,</span></span>
+<span id="cb15-4"><a href="#cb15-4" aria-hidden="true" tabindex="-1"></a>  <span class="va">messages</span><span class="op">:</span> <span class="dt">List</span>&lt;<span class="va">Message</span>&gt;<span class="op">,</span></span>
+<span id="cb15-5"><a href="#cb15-5" aria-hidden="true" tabindex="-1"></a><span class="op">):</span> <span class="dt">Folder</span> <span class="op">{</span></span>
+<span id="cb15-6"><a href="#cb15-6" aria-hidden="true" tabindex="-1"></a>  thread<span class="op">.</span>folderOverride<span class="op">?.</span>let <span class="op">{</span> <span class="kw">return</span> it <span class="op">}</span></span>
+<span id="cb15-7"><a href="#cb15-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb15-8"><a href="#cb15-8" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">latestInbound</span> <span class="op">=</span> messages</span>
+<span id="cb15-9"><a href="#cb15-9" aria-hidden="true" tabindex="-1"></a>    <span class="op">.</span>filter <span class="op">{</span> it<span class="op">.</span>direction <span class="op">==</span> Direction<span class="op">.</span>IN <span class="op">}</span></span>
+<span id="cb15-10"><a href="#cb15-10" aria-hidden="true" tabindex="-1"></a>    <span class="op">.</span>maxByOrNull <span class="op">{</span> it<span class="op">.</span>timestamp <span class="op">}</span></span>
+<span id="cb15-11"><a href="#cb15-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb15-12"><a href="#cb15-12" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">spam</span> <span class="op">=</span> latestInbound<span class="op">?.</span>isSpam <span class="op">==</span> <span class="kw">true</span></span>
+<span id="cb15-13"><a href="#cb15-13" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">hasKnownContact</span> <span class="op">=</span> participants<span class="op">.</span>any <span class="op">{</span> it<span class="op">.</span>contactId <span class="op">!=</span> <span class="kw">null</span> <span class="op">}</span></span>
+<span id="cb15-14"><a href="#cb15-14" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb15-15"><a href="#cb15-15" aria-hidden="true" tabindex="-1"></a>  <span class="kw">return</span> <span class="cf">when</span> <span class="op">{</span></span>
+<span id="cb15-16"><a href="#cb15-16" aria-hidden="true" tabindex="-1"></a>    spam <span class="op">-&gt;</span> Folder<span class="op">.</span>SPAM</span>
+<span id="cb15-17"><a href="#cb15-17" aria-hidden="true" tabindex="-1"></a>    hasKnownContact <span class="op">-&gt;</span> Folder<span class="op">.</span>CONTACTS</span>
+<span id="cb15-18"><a href="#cb15-18" aria-hidden="true" tabindex="-1"></a>    <span class="cf">else</span> <span class="op">-&gt;</span> Folder<span class="op">.</span>INBOX</span>
+<span id="cb15-19"><a href="#cb15-19" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb15-20"><a href="#cb15-20" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb15-21"><a href="#cb15-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb15-22"><a href="#cb15-22" aria-hidden="true" tabindex="-1"></a><span class="co">// Repository port convenience: load messages for threadId, then call pure function above</span></span>
+<span id="cb15-23"><a href="#cb15-23" aria-hidden="true" tabindex="-1"></a><span class="co">// suspend fun MessageRepository.recomputeThreadFolder(threadId: Long)</span></span></code></pre></div>
+<p><strong>Triggers:</strong> each ingest; bulk reclassify; contact
+linkage change; user set/clear override.</p>
+<p><strong>Manual Move to…:</strong> sets <code>folderOverride</code> to
+target folder (including SPAM).</p>
+<p><strong>Appendix B</strong> remains the message-level spam×contact
+matrix for <code>isSpam</code> routing inputs; thread folder always uses
+the function above.</p>
+<h4 id="ui">UI</h4>
+<ul>
+<li>Tabs/destinations: Inbox | Contacts | Spam.</li>
+<li>Unread badges from Room (not only notifications).</li>
+<li>Spam: bulk delete, “Not spam”, optional rule hint.</li>
+</ul>
+<hr />
+<h3 id="anti-spam-system">Anti-spam system</h3>
+<h4 id="rule-model">Rule model</h4>
+<div class="sourceCode" id="cb16"><pre
+class="sourceCode kotlin"><code class="sourceCode kotlin"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="kw">data</span> <span class="kw">class</span> SpamRule<span class="op">(</span></span>
+<span id="cb16-2"><a href="#cb16-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">id</span><span class="op">:</span> <span class="dt">Long</span><span class="op">,</span></span>
+<span id="cb16-3"><a href="#cb16-3" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">name</span><span class="op">:</span> <span class="dt">String</span><span class="op">,</span></span>
+<span id="cb16-4"><a href="#cb16-4" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">pattern</span><span class="op">:</span> <span class="dt">String</span><span class="op">,</span>          <span class="co">// RE2 syntax</span></span>
+<span id="cb16-5"><a href="#cb16-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">target</span><span class="op">:</span> <span class="dt">MatchTarget</span><span class="op">,</span>      <span class="co">// SENDER, BODY, BOTH</span></span>
+<span id="cb16-6"><a href="#cb16-6" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">enabled</span><span class="op">:</span> <span class="dt">Boolean</span><span class="op">,</span></span>
+<span id="cb16-7"><a href="#cb16-7" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">orderIndex</span><span class="op">:</span> <span class="dt">Int</span><span class="op">,</span></span>
+<span id="cb16-8"><a href="#cb16-8" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">caseInsensitive</span><span class="op">:</span> <span class="dt">Boolean</span><span class="op">,</span> <span class="co">// default true → RE2 options</span></span>
+<span id="cb16-9"><a href="#cb16-9" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">createdAt</span><span class="op">:</span> <span class="dt">Long</span><span class="op">,</span></span>
+<span id="cb16-10"><a href="#cb16-10" aria-hidden="true" tabindex="-1"></a><span class="op">)</span></span>
+<span id="cb16-11"><a href="#cb16-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb16-12"><a href="#cb16-12" aria-hidden="true" tabindex="-1"></a><span class="kw">enum</span> <span class="kw">class</span> MatchTarget <span class="op">{</span> SENDER<span class="op">,</span> BODY<span class="op">,</span> BOTH <span class="op">}</span></span>
+<span id="cb16-13"><a href="#cb16-13" aria-hidden="true" tabindex="-1"></a><span class="co">// BOTH = OR (sender matches OR body matches)—not AND</span></span></code></pre></div>
+<p><strong>Flags:</strong> User toggles <strong>case
+insensitive</strong> only in v1. No DOTALL/MULTILINE/UNICODE_CASE
+exposure (RE2 handles Unicode classes differently; document
+dialect).</p>
+<h4 id="engine-re2j">Engine (RE2/J)</h4>
+<div class="sourceCode" id="cb17"><pre
+class="sourceCode kotlin"><code class="sourceCode kotlin"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> SpamClassifier<span class="op">(</span></span>
+<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">private</span> <span class="kw">val</span> <span class="va">ruleCache</span><span class="op">:</span> <span class="dt">AtomicReference</span>&lt;<span class="va">List</span>&lt;<span class="va">CompiledRule</span>&gt;&gt;<span class="op">,</span></span>
+<span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a>  <span class="kw">private</span> <span class="kw">val</span> <span class="va">clock</span><span class="op">:</span> <span class="dt">MonoClock</span><span class="op">,</span></span>
+<span id="cb17-4"><a href="#cb17-4" aria-hidden="true" tabindex="-1"></a><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb17-5"><a href="#cb17-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">data</span> <span class="kw">class</span> CompiledRule<span class="op">(</span><span class="kw">val</span> <span class="va">rule</span><span class="op">:</span> <span class="dt">SpamRule</span><span class="op">,</span> <span class="kw">val</span> <span class="va">pattern</span><span class="op">:</span> <span class="dt">com</span>.<span class="va">google</span>.<span class="va">re2j</span>.<span class="va">Pattern</span><span class="op">)</span></span>
+<span id="cb17-6"><a href="#cb17-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb17-7"><a href="#cb17-7" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> classify<span class="op">(</span><span class="va">sender</span><span class="op">:</span> <span class="dt">String</span><span class="op">,</span> <span class="va">body</span><span class="op">:</span> <span class="dt">String</span><span class="op">):</span> <span class="dt">SpamMatch</span>? <span class="op">{</span></span>
+<span id="cb17-8"><a href="#cb17-8" aria-hidden="true" tabindex="-1"></a>    <span class="kw">val</span> <span class="va">start</span> <span class="op">=</span> clock<span class="op">.</span>elapsedMillis<span class="op">()</span></span>
+<span id="cb17-9"><a href="#cb17-9" aria-hidden="true" tabindex="-1"></a>    <span class="kw">val</span> <span class="va">bodyCap</span> <span class="op">=</span> body<span class="op">.</span>take<span class="op">(</span><span class="dv">10_000</span><span class="op">)</span></span>
+<span id="cb17-10"><a href="#cb17-10" aria-hidden="true" tabindex="-1"></a>    <span class="kw">val</span> <span class="va">senderCap</span> <span class="op">=</span> sender<span class="op">.</span>take<span class="op">(</span><span class="dv">256</span><span class="op">)</span></span>
+<span id="cb17-11"><a href="#cb17-11" aria-hidden="true" tabindex="-1"></a>    <span class="kw">var</span> <span class="va">evaluated</span> <span class="op">=</span> <span class="dv">0</span></span>
+<span id="cb17-12"><a href="#cb17-12" aria-hidden="true" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span>cr <span class="kw">in</span> ruleCache<span class="op">.</span><span class="kw">get</span><span class="op">())</span> <span class="op">{</span></span>
+<span id="cb17-13"><a href="#cb17-13" aria-hidden="true" tabindex="-1"></a>      <span class="cf">if</span> <span class="op">(</span>evaluated <span class="op">&gt;=</span> <span class="dv">32</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb17-14"><a href="#cb17-14" aria-hidden="true" tabindex="-1"></a>        metrics<span class="op">.</span>regexBudgetExceeded<span class="op">++;</span> <span class="kw">return</span> <span class="kw">null</span> <span class="co">// fail-open</span></span>
+<span id="cb17-15"><a href="#cb17-15" aria-hidden="true" tabindex="-1"></a>      <span class="op">}</span></span>
+<span id="cb17-16"><a href="#cb17-16" aria-hidden="true" tabindex="-1"></a>      <span class="cf">if</span> <span class="op">(</span>clock<span class="op">.</span>elapsedMillis<span class="op">()</span> <span class="op">-</span> start <span class="op">&gt;</span> <span class="dv">100</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb17-17"><a href="#cb17-17" aria-hidden="true" tabindex="-1"></a>        metrics<span class="op">.</span>regexBudgetExceeded<span class="op">++;</span> <span class="kw">return</span> <span class="kw">null</span> <span class="co">// fail-open</span></span>
+<span id="cb17-18"><a href="#cb17-18" aria-hidden="true" tabindex="-1"></a>      <span class="op">}</span></span>
+<span id="cb17-19"><a href="#cb17-19" aria-hidden="true" tabindex="-1"></a>      evaluated<span class="op">++</span></span>
+<span id="cb17-20"><a href="#cb17-20" aria-hidden="true" tabindex="-1"></a>      <span class="kw">val</span> <span class="va">senderHit</span> <span class="op">=</span> cr<span class="op">.</span>rule<span class="op">.</span>target <span class="op">!=</span> MatchTarget<span class="op">.</span>BODY <span class="op">&amp;&amp;</span></span>
+<span id="cb17-21"><a href="#cb17-21" aria-hidden="true" tabindex="-1"></a>        cr<span class="op">.</span>pattern<span class="op">.</span>matcher<span class="op">(</span>senderCap<span class="op">).</span>find<span class="op">()</span></span>
+<span id="cb17-22"><a href="#cb17-22" aria-hidden="true" tabindex="-1"></a>      <span class="kw">val</span> <span class="va">bodyHit</span> <span class="op">=</span> cr<span class="op">.</span>rule<span class="op">.</span>target <span class="op">!=</span> MatchTarget<span class="op">.</span>SENDER <span class="op">&amp;&amp;</span></span>
+<span id="cb17-23"><a href="#cb17-23" aria-hidden="true" tabindex="-1"></a>        cr<span class="op">.</span>pattern<span class="op">.</span>matcher<span class="op">(</span>bodyCap<span class="op">).</span>find<span class="op">()</span></span>
+<span id="cb17-24"><a href="#cb17-24" aria-hidden="true" tabindex="-1"></a>      <span class="cf">if</span> <span class="op">(</span>senderHit <span class="op">||</span> bodyHit<span class="op">)</span> <span class="kw">return</span> SpamMatch<span class="op">(</span>cr<span class="op">.</span>rule<span class="op">.</span>id<span class="op">,</span> cr<span class="op">.</span>rule<span class="op">.</span>name<span class="op">)</span></span>
+<span id="cb17-25"><a href="#cb17-25" aria-hidden="true" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb17-26"><a href="#cb17-26" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span> <span class="kw">null</span></span>
+<span id="cb17-27"><a href="#cb17-27" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb17-28"><a href="#cb17-28" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span></code></pre></div>
+<p><strong>Why not <code>java.util.regex</code> + Future
+timeout?</strong> <code>Matcher.find()</code> is not cooperatively
+cancellable; <code>Future.cancel(true)</code> does not stop catastrophic
+backtracking. <strong>RE2/J provides linear-time guarantees</strong> for
+its language. Do not document “100ms cancel” as a hard kill for Java
+regex.</p>
+<p><strong>Fail-open:</strong> budget exceed → treat as non-spam +
+metric (availability over aggressive blocking).</p>
+<h4 id="regex-settings-ux">Regex settings UX</h4>
+<table>
+<colgroup>
+<col style="width: 37%" />
+<col style="width: 62%" />
+</colgroup>
+<thead>
+<tr>
+<th>Case</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Empty pattern</td>
+<td>Block save: “Pattern required”</td>
+</tr>
+<tr>
+<td>Invalid RE2 compile</td>
+<td>Block save: show compiler error string</td>
+</tr>
+<tr>
+<td>Unsupported syntax (e.g. backreferences)</td>
+<td>Block save: “This app uses RE2 regex; backreferences/lookaround are
+not supported.” Link to cheat sheet</td>
+</tr>
+<tr>
+<td>Complexity heuristic warning</td>
+<td>Soft warn for very long patterns; <strong>no hard reject</strong> of
+nested quantifiers (RE2 makes catastrophic backtracking irrelevant).
+Optional length cap e.g. 512 chars</td>
+</tr>
+<tr>
+<td>BOTH meaning</td>
+<td>UI copy: “Match if <strong>either</strong> sender or body
+matches”</td>
+</tr>
+<tr>
+<td>Disable vs delete</td>
+<td>Disable keeps history of <code>spamMatchedRuleId</code>; delete
+nulls future matches only</td>
+</tr>
+<tr>
+<td>Reorder</td>
+<td>Drag handle → rewrite <code>orderIndex</code></td>
+</tr>
+<tr>
+<td>Examples (ship <strong>disabled</strong>)</td>
+<td>(1) body <code>(?i)free money</code> style—expressed as RE2 case
+fold; (2) sender short-code <code>^[0-9]{5,6}$</code>; (3) body lottery
+bait snippet</td>
+</tr>
+<tr>
+<td>Import/export rules</td>
+<td>v1.1 JSON; non-goal v1</td>
+</tr>
+<tr>
+<td>Test harness</td>
+<td>Sample sender/body → first matching rule name + latency</td>
+</tr>
+</tbody>
+</table>
+<h4 id="performance">Performance</h4>
+<ul>
+<li>Compile all <strong>enabled</strong> rules on load/edit; atomic swap
+cache.</li>
+<li>Hot path: ingest only; bulk reclassify via WorkManager.</li>
+<li>No SQL REGEXP on notify path.</li>
+</ul>
+<h4 id="test-plan-spam">Test plan (spam)</h4>
+<ul>
+<li>RE2 compile failures, BOTH=OR, order, disabled skip, input caps,
+budget exceed fail-open, 32-rule cap.</li>
+<li>Evil patterns from Java-regex lore should <strong>complete
+quickly</strong> under RE2 (assert upper bound runtime).</li>
+</ul>
+<hr />
+<h3 id="notification-policy-engine">Notification policy engine</h3>
+<h4 id="per-folder-config">Per-folder config</h4>
+<div class="sourceCode" id="cb18"><pre
+class="sourceCode kotlin"><code class="sourceCode kotlin"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="kw">data</span> <span class="kw">class</span> FolderNotificationConfig<span class="op">(</span></span>
+<span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">folder</span><span class="op">:</span> <span class="dt">Folder</span><span class="op">,</span></span>
+<span id="cb18-3"><a href="#cb18-3" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">enabled</span><span class="op">:</span> <span class="dt">Boolean</span><span class="op">,</span></span>
+<span id="cb18-4"><a href="#cb18-4" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">minIntervalMs</span><span class="op">:</span> <span class="dt">Long</span><span class="op">,</span></span>
+<span id="cb18-5"><a href="#cb18-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">rateLimitScope</span><span class="op">:</span> <span class="dt">RateScope</span><span class="op">,</span> <span class="co">// GLOBAL_FOLDER | PER_THREAD</span></span>
+<span id="cb18-6"><a href="#cb18-6" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">summaryOnSuppress</span><span class="op">:</span> <span class="dt">Boolean</span><span class="op">,</span> <span class="co">// default true for Inbox</span></span>
+<span id="cb18-7"><a href="#cb18-7" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">channelId</span><span class="op">:</span> <span class="dt">String</span><span class="op">,</span></span>
+<span id="cb18-8"><a href="#cb18-8" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">importance</span><span class="op">:</span> <span class="dt">Importance</span><span class="op">,</span></span>
+<span id="cb18-9"><a href="#cb18-9" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">soundUri</span><span class="op">:</span> <span class="dt">Uri</span><span class="op">?,</span></span>
+<span id="cb18-10"><a href="#cb18-10" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">vibration</span><span class="op">:</span> <span class="dt">Boolean</span><span class="op">,</span></span>
+<span id="cb18-11"><a href="#cb18-11" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">lights</span><span class="op">:</span> <span class="dt">Boolean</span><span class="op">,</span></span>
+<span id="cb18-12"><a href="#cb18-12" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">useConversationStyle</span><span class="op">:</span> <span class="dt">Boolean</span><span class="op">,</span></span>
+<span id="cb18-13"><a href="#cb18-13" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">showPreview</span><span class="op">:</span> <span class="dt">PreviewMode</span><span class="op">,</span></span>
+<span id="cb18-14"><a href="#cb18-14" aria-hidden="true" tabindex="-1"></a><span class="op">)</span></span></code></pre></div>
+<p><strong>Defaults:</strong> Contacts enabled interval 0 PER_THREAD
+NAME_AND_BODY; Inbox enabled 6h GLOBAL_FOLDER NAME_ONLY
+summaryOnSuppress=true; Spam disabled.</p>
+<h4 id="rate-limiter-atomic-elapsedrealtime">Rate limiter (atomic,
+elapsedRealtime)</h4>
+<ul>
+<li><strong>Dispatcher:</strong> all notify decisions on a single-thread
+<code>Notifier</code> executor (or mutex) so check-and-set cannot
+double-fire.</li>
+<li><strong>Clock:</strong> <code>SystemClock.elapsedRealtime()</code>
+for interval comparisons.</li>
+<li><strong>Persistence:</strong> Room
+<code>notification_rate_state(key PRIMARY KEY, lastShownElapsedRealtime, lastShownWallClockOptional)</code>.</li>
+<li>On boot, elapsedRealtime resets → intervals restart (acceptable;
+document). Optionally clamp with wall clock as secondary signal if
+elapsed went backwards (should not).</li>
+</ul>
+<pre class="text"><code>key = GLOBAL_FOLDER → &quot;f:$folder&quot;
+    | PER_THREAD    → &quot;f:$folder:t:$threadId&quot;
+
+atomic {
+  if !folderConfig.enabled → SUPPRESS_SILENT
+  if thread.notificationMutedUntilEpochMillis != null
+       &amp;&amp; nowWallMillis &lt; thread.notificationMutedUntilEpochMillis → SUPPRESS_SILENT
+  if !notificationsPermissionOrAppEnabled → SUPPRESS_BADGE_ONLY
+  last = state[key]?.lastShownElapsed ?: 0
+  now = elapsedRealtime()
+  if minIntervalMs &gt; 0 &amp;&amp; now - last &lt; minIntervalMs → SUPPRESS_RATE
+  else → SHOW; state[key].lastShownElapsed = now
+}</code></pre>
+<h4 id="decision-table">Decision table</h4>
+<table style="width:100%;">
+<colgroup>
+<col style="width: 8%" />
+<col style="width: 30%" />
+<col style="width: 17%" />
+<col style="width: 18%" />
+<col style="width: 17%" />
+<col style="width: 8%" />
+</colgroup>
+<thead>
+<tr>
+<th>enabled</th>
+<th>POST_NOTIFICATIONS / app notifs</th>
+<th>mutedUntil active</th>
+<th>within minInterval</th>
+<th>summaryOnSuppress</th>
+<th>Outcome</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>false</td>
+<td>*</td>
+<td>*</td>
+<td>*</td>
+<td>*</td>
+<td>No notification; in-app unread++</td>
+</tr>
+<tr>
+<td>true</td>
+<td>denied</td>
+<td>*</td>
+<td>*</td>
+<td>*</td>
+<td>No system notification; in-app unread++; optional shortcut badge
+update</td>
+</tr>
+<tr>
+<td>true</td>
+<td>allowed</td>
+<td>yes</td>
+<td>*</td>
+<td>*</td>
+<td>Suppress; unread++</td>
+</tr>
+<tr>
+<td>true</td>
+<td>allowed</td>
+<td>no</td>
+<td>yes</td>
+<td>false</td>
+<td>Suppress fully; unread++</td>
+</tr>
+<tr>
+<td>true</td>
+<td>allowed</td>
+<td>no</td>
+<td>yes</td>
+<td>true</td>
+<td><strong>Silent/LOW summary</strong> on <code>messages_summary</code>
+(update in place); no sound; unread++</td>
+</tr>
+<tr>
+<td>true</td>
+<td>allowed</td>
+<td>no</td>
+<td>no</td>
+<td>*</td>
+<td>Full notification on folder channel; update rate state</td>
+</tr>
+</tbody>
+</table>
+<p><strong>DND:</strong> System may still suppress sound; we still
+update rate state only when we actually post a full (non-summary)
+notification that was allowed by our engine—if system drops it, we still
+count as “shown” to avoid bursts when DND ends (v1 simple). Document
+this.</p>
+<h4 id="summary-notification-behavior">Summary notification
+behavior</h4>
+<ul>
+<li>Channel <code>messages_summary</code>, importance LOW, no
+sound.</li>
+<li>One active summary id per folder (<code>SUMMARY_INBOX</code>).</li>
+<li>Content: “N new messages” with backlog count stored in
+<code>notification_rate_state.suppressedCount</code> reset on SHOW or
+when user opens folder.</li>
+<li>Tap → opens folder list (Inbox), not a specific thread.</li>
+<li>Does not reset full-channel rate timer’s sound window incorrectly:
+summary updates <strong>do not</strong> write
+<code>lastShownElapsed</code> for the full notify key (only full SHOW
+does).</li>
+</ul>
+<h4 id="folder-moves-and-rate-keys">Folder moves and rate keys</h4>
+<ul>
+<li>Rate keys include <strong>folder</strong>. Thread moving
+Inbox→Contacts uses Contacts key (often interval 0) → <strong>may alert
+immediately</strong>—intended (user now prioritizes as contact
+traffic).</li>
+<li>Thread moving to Spam → spam folder disabled → no notify.</li>
+<li>Override changes do not clear rate state (avoid notify storms); next
+eligible message follows new folder policy.</li>
+</ul>
+<h4 id="mute-vs-folder-policy">Mute vs folder policy</h4>
+<p>Precedence: <strong>folder.enabled → thread mute
+(<code>notificationMutedUntilEpochMillis</code> wall clock) → rate limit
+(elapsedRealtime) → show</strong>.</p>
+<h4 id="badges-when-notifications-denied">Badges when notifications
+denied</h4>
+<ul>
+<li>Primary: <strong>in-app</strong> tab badges from Room
+<code>unreadCount</code> (always).</li>
+<li>Secondary: update long-lived <code>ShortcutInfo</code> unread counts
+when conversation shortcuts exist (API 25+); best-effort.</li>
+<li>Do not claim launcher badge parity on all OEMs without
+notifications.</li>
+</ul>
+<h4 id="mark-read-open-thread">Mark read / open thread</h4>
+<ul>
+<li>Opening thread or mark-read <strong>does not</strong> reset
+rate-limit timestamps (explicit).</li>
+<li>Does clear in-app unread and cancel that thread’s notification /
+update summary counts.</li>
+</ul>
+<h4 id="channels">Channels</h4>
+<ul>
+<li><code>messages_contacts</code> HIGH<br />
+</li>
+<li><code>messages_inbox</code> DEFAULT<br />
+</li>
+<li><code>messages_spam</code> LOW (unused while disabled)<br />
+</li>
+<li><code>messages_summary</code> LOW<br />
+</li>
+<li><code>mms_progress</code> LOW</li>
+</ul>
+<h4 id="conversation-style">Conversation style</h4>
+<ul>
+<li><code>MessagingStyle</code> + shortcuts for Contacts (and optional
+Inbox).</li>
+<li>Deep link: notification intent → <code>MainActivity</code> with
+<code>threadId</code> extra → navigate to thread (dedicated PR).</li>
+<li>Bubbles: non-goal v1.</li>
+</ul>
+<hr />
+<h3 id="local-persistence">Local persistence</h3>
+<h4 id="room">Room</h4>
+<p>Version 1; export schemas. Tables: <code>threads</code>,
+<code>participants</code>, <code>messages</code>,
+<code>attachments</code>, <code>spam_rules</code>,
+<code>folder_notification_prefs</code>,
+<code>notification_rate_state</code>, <code>mms_pending</code>,
+<code>sms_concat_buffer</code>, <code>self_write_log</code>,
+<code>pending_reconcile</code>,
+<strong><code>pending_provider_delete</code></strong>,
+<code>app_meta</code>.</p>
+<p>Include <code>folderOverride</code>, <code>idempotencyKey</code>,
+<code>senderAddress</code>, <code>needsProviderSync</code>,
+<code>notificationMutedUntilEpochMillis</code> from day one (Room freeze
+before PR data lands).</p>
+<h4 id="import-single-flight-observer-coordination">Import single-flight
+&amp; observer coordination</h4>
+<pre class="text"><code>onBecomeDefault / manualImport:
+  acquire import_lock in app_meta (single-flight; if running, no-op)
+  set observer_mode = PAUSED_COALESCE
+  paged read provider SMS (then MMS if enabled)
+  for each provider row P:
+    if P in pending_provider_delete: skip (do not resurrect); ensure delete worker scheduled
+    else upsert Room with idempotency + provider ids
+  classify spam + recompute folders (batched)
+  set last_import_watermark = max(provider.date)
+  set observer_mode = ACTIVE
+  catchUp: query provider where date &gt; watermark (same pending_provider_delete gate)
+  release import_lock</code></pre>
+<ul>
+<li>Live SMS during import: coalesce provider change notifications into
+a set; process in catch-up with the <strong>same gates</strong>
+(<code>self_write_log</code>,
+<code>pending_provider_delete</code>).</li>
+<li>Never run two full imports concurrently.</li>
+<li>Never upsert-from-provider a row listed in
+<code>pending_provider_delete</code>.</li>
+</ul>
+<h4 id="attachment-storage-fileprovider">Attachment storage &amp;
+FileProvider</h4>
+<ul>
+<li>Paths: <code>files/mms/{messageUuid}/{partIndex}_{safeName}</code> —
+<code>safeName</code> alphanumeric only.</li>
+<li>FileProvider paths XML: <strong>only</strong> that subtree (+
+<code>cache/share</code> for export).</li>
+<li>Grants: <code>FLAG_GRANT_READ_URI_PERMISSION</code> per Intent; no
+permanent grants to world.</li>
+<li>Delete files when message deleted; orphan GC on maintenance if role
+lost.</li>
+</ul>
+<h4 id="encryption-backup">Encryption / backup</h4>
+<ul>
+<li>CE storage sandbox.</li>
+<li>Backup rules exclude <code>files/mms/**</code>; include Room DB
+(user choice).</li>
+<li>Optional FLAG_SECURE setting for thread view (default off).</li>
+</ul>
+<h4 id="not-default-operability-for-data">Not-default operability for
+data</h4>
+<table>
+<colgroup>
+<col style="width: 21%" />
+<col style="width: 40%" />
+<col style="width: 37%" />
+</colgroup>
+<thead>
+<tr>
+<th>Asset</th>
+<th>Not default</th>
+<th>Re-default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Room messages</td>
+<td>Read-only UX</td>
+<td>Catch-up import</td>
+</tr>
+<tr>
+<td>Provider rows we wrote</td>
+<td>Owned by new default app (still on device)</td>
+<td>Re-import by provider id</td>
+</tr>
+<tr>
+<td>App-private MMS files</td>
+<td>May orphan if user deletes in other app</td>
+<td>GC orphans not referenced by Room; re-download not possible without
+content-location</td>
+</tr>
+<tr>
+<td>Rate state</td>
+<td>Kept</td>
+<td>Kept</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="architecture-layers-detail">Architecture layers (detail)</h3>
+<table style="width:100%;">
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 51%" />
+<col style="width: 28%" />
+</colgroup>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Responsibilities</th>
+<th>Must not</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>ui</strong></td>
+<td>Compose, ViewModels, nav, permission UX</td>
+<td>SmsManager, PDUs, Room DAOs</td>
+</tr>
+<tr>
+<td><strong>domain</strong></td>
+<td>Use cases, FolderRouter, SpamClassifier, NotificationPolicyEngine,
+ports</td>
+<td>Android SMS APIs, Context in pure logic (inject clocks)</td>
+</tr>
+<tr>
+<td><strong>data</strong></td>
+<td>Room, repo impls, DataStore</td>
+<td>BroadcastReceiver lifecycle</td>
+</tr>
+<tr>
+<td><strong>telephony</strong></td>
+<td>Receivers, workers, provider I/O, MMS HTTP, contact lookup impl,
+role</td>
+<td>Compose UI</td>
+</tr>
+<tr>
+<td><strong>app</strong></td>
+<td>Hilt graph, Manifest, Application</td>
+<td>Business rules</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Async:</strong> coroutines; receivers <code>goAsync()</code>
++ application scope; notify single-thread.</p>
+<hr />
+<h3 id="background-work">Background work</h3>
+<table>
+<thead>
+<tr>
+<th>Work</th>
+<th>Mechanism</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SMS ingest</td>
+<td>Receiver + use case</td>
+</tr>
+<tr>
+<td>MMS download/send</td>
+<td>WorkManager + network bind + optional FGS</td>
+</tr>
+<tr>
+<td>SMS/MMS import</td>
+<td>WorkManager expedited once; single-flight</td>
+</tr>
+<tr>
+<td>Bulk reclassify</td>
+<td>WorkManager</td>
+</tr>
+<tr>
+<td>Provider reconcile</td>
+<td>WorkManager</td>
+</tr>
+<tr>
+<td>Contact refresh</td>
+<td>Observer + debounce</td>
+</tr>
+<tr>
+<td>Notify</td>
+<td>Single-thread dispatcher</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="api-interface-changes">API / Interface Changes</h2>
+<p>Greenfield internal ports:</p>
+<div class="sourceCode" id="cb21"><pre
+class="sourceCode kotlin"><code class="sourceCode kotlin"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="kw">interface</span> MessageRepository <span class="op">{</span></span>
+<span id="cb21-2"><a href="#cb21-2" aria-hidden="true" tabindex="-1"></a>  suspend <span class="kw">fun</span> <span class="fu">findByIdempotencyKey</span><span class="op">(</span><span class="va">key</span><span class="op">:</span> <span class="dt">String</span><span class="op">):</span> <span class="dt">Message</span><span class="op">?</span></span>
+<span id="cb21-3"><a href="#cb21-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">upsertInbound</span><span class="op">(</span><span class="va">msg</span><span class="op">:</span> <span class="dt">InboundMessageDraft</span><span class="op">):</span> <span class="dt">Message</span></span>
+<span id="cb21-4"><a href="#cb21-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">upsertOutbound</span><span class="op">(</span><span class="va">msg</span><span class="op">:</span> <span class="dt">OutboundMessageDraft</span><span class="op">):</span> <span class="dt">Message</span></span>
+<span id="cb21-5"><a href="#cb21-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">markRead</span><span class="op">(</span><span class="va">threadId</span><span class="op">:</span> <span class="dt">Long</span><span class="op">,</span> <span class="va">read</span><span class="op">:</span> <span class="dt">Boolean</span><span class="op">)</span></span>
+<span id="cb21-6"><a href="#cb21-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">deleteMessage</span><span class="op">(</span><span class="va">messageId</span><span class="op">:</span> <span class="dt">Long</span><span class="op">)</span></span>
+<span id="cb21-7"><a href="#cb21-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">deleteThread</span><span class="op">(</span><span class="va">threadId</span><span class="op">:</span> <span class="dt">Long</span><span class="op">)</span></span>
+<span id="cb21-8"><a href="#cb21-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">setFolderOverride</span><span class="op">(</span><span class="va">threadId</span><span class="op">:</span> <span class="dt">Long</span><span class="op">,</span> <span class="va">folder</span><span class="op">:</span> <span class="dt">Folder</span><span class="op">?)</span></span>
+<span id="cb21-9"><a href="#cb21-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">recomputeThreadFolder</span><span class="op">(</span><span class="va">threadId</span><span class="op">:</span> <span class="dt">Long</span><span class="op">)</span></span>
+<span id="cb21-10"><a href="#cb21-10" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> <span class="fu">observeThreads</span><span class="op">(</span><span class="va">folder</span><span class="op">:</span> <span class="dt">Folder</span><span class="op">):</span> <span class="dt">Flow</span><span class="op">&lt;</span><span class="dt">List</span><span class="op">&lt;</span><span class="dt">ThreadSummary</span><span class="op">&gt;&gt;</span></span>
+<span id="cb21-11"><a href="#cb21-11" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> <span class="fu">observeMessages</span><span class="op">(</span><span class="va">threadId</span><span class="op">:</span> <span class="dt">Long</span><span class="op">):</span> <span class="dt">Flow</span><span class="op">&lt;</span><span class="dt">List</span><span class="op">&lt;</span><span class="dt">Message</span><span class="op">&gt;&gt;</span></span>
+<span id="cb21-12"><a href="#cb21-12" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb21-13"><a href="#cb21-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb21-14"><a href="#cb21-14" aria-hidden="true" tabindex="-1"></a><span class="kw">interface</span> <span class="fu">TelephonySmsWriter</span> <span class="op">{</span></span>
+<span id="cb21-15"><a href="#cb21-15" aria-hidden="true" tabindex="-1"></a>  suspend <span class="kw">fun</span> <span class="fu">insertInbox</span><span class="op">(</span><span class="va">inbound</span><span class="op">:</span> <span class="dt">InboundSms</span><span class="op">):</span> <span class="dt">ProviderInsertResult</span></span>
+<span id="cb21-16"><a href="#cb21-16" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">insertSent</span><span class="op">(</span><span class="va">outbound</span><span class="op">:</span> <span class="dt">OutboundSms</span><span class="op">):</span> <span class="dt">ProviderInsertResult</span></span>
+<span id="cb21-17"><a href="#cb21-17" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">markRead</span><span class="op">(</span><span class="va">providerSmsId</span><span class="op">:</span> <span class="dt">Long</span><span class="op">,</span> <span class="va">read</span><span class="op">:</span> <span class="dt">Boolean</span><span class="op">)</span></span>
+<span id="cb21-18"><a href="#cb21-18" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">delete</span><span class="op">(</span><span class="va">providerSmsId</span><span class="op">:</span> <span class="dt">Long</span><span class="op">)</span></span>
+<span id="cb21-19"><a href="#cb21-19" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb21-20"><a href="#cb21-20" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb21-21"><a href="#cb21-21" aria-hidden="true" tabindex="-1"></a><span class="kw">interface</span> <span class="fu">TelephonyMmsWriter</span> <span class="op">{</span> <span class="co">/* analogous for mms/part/addr */</span> <span class="op">}</span></span>
+<span id="cb21-22"><a href="#cb21-22" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb21-23"><a href="#cb21-23" aria-hidden="true" tabindex="-1"></a><span class="kw">interface</span> SpamRuleRepository <span class="op">{</span></span>
+<span id="cb21-24"><a href="#cb21-24" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> <span class="fu">observeRules</span><span class="op">():</span> <span class="dt">Flow</span><span class="op">&lt;</span><span class="dt">List</span><span class="op">&lt;</span><span class="dt">SpamRule</span><span class="op">&gt;&gt;</span></span>
+<span id="cb21-25"><a href="#cb21-25" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">save</span><span class="op">(</span><span class="va">rule</span><span class="op">:</span> <span class="dt">SpamRule</span><span class="op">):</span> <span class="dt">SaveRuleResult</span>  <span class="co">// validation errors</span></span>
+<span id="cb21-26"><a href="#cb21-26" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">reorder</span><span class="op">(</span><span class="va">ids</span><span class="op">:</span> <span class="dt">List</span>&lt;<span class="va">Long</span>&gt;<span class="op">)</span></span>
+<span id="cb21-27"><a href="#cb21-27" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb21-28"><a href="#cb21-28" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb21-29"><a href="#cb21-29" aria-hidden="true" tabindex="-1"></a><span class="kw">interface</span> <span class="fu">ContactRepository</span> <span class="op">{</span></span>
+<span id="cb21-30"><a href="#cb21-30" aria-hidden="true" tabindex="-1"></a>  suspend <span class="kw">fun</span> <span class="fu">resolve</span><span class="op">(</span><span class="va">address</span><span class="op">:</span> <span class="dt">String</span><span class="op">):</span> <span class="dt">ResolvedContact</span><span class="op">?</span></span>
+<span id="cb21-31"><a href="#cb21-31" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> <span class="fu">observeContactLinkage</span><span class="op">():</span> <span class="dt">Flow</span><span class="op">&lt;</span><span class="dt">Unit</span><span class="op">&gt;</span></span>
+<span id="cb21-32"><a href="#cb21-32" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb21-33"><a href="#cb21-33" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb21-34"><a href="#cb21-34" aria-hidden="true" tabindex="-1"></a><span class="kw">interface</span> <span class="fu">SmsRoleController</span> <span class="op">{</span></span>
+<span id="cb21-35"><a href="#cb21-35" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> <span class="fu">isDefaultSms</span><span class="op">():</span> <span class="dt">Boolean</span></span>
+<span id="cb21-36"><a href="#cb21-36" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> <span class="fu">createRequestRoleIntent</span><span class="op">():</span> <span class="dt">Intent</span></span>
+<span id="cb21-37"><a href="#cb21-37" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb21-38"><a href="#cb21-38" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb21-39"><a href="#cb21-39" aria-hidden="true" tabindex="-1"></a><span class="kw">interface</span> <span class="fu">Notifier</span> <span class="op">{</span></span>
+<span id="cb21-40"><a href="#cb21-40" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> <span class="fu">onNewMessage</span><span class="op">(</span><span class="va">thread</span><span class="op">:</span> <span class="dt">Thread</span><span class="op">,</span> <span class="va">message</span><span class="op">:</span> <span class="dt">Message</span><span class="op">,</span> <span class="va">folder</span><span class="op">:</span> <span class="dt">Folder</span><span class="op">)</span></span>
+<span id="cb21-41"><a href="#cb21-41" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> <span class="fu">cancelThread</span><span class="op">(</span><span class="va">threadId</span><span class="op">:</span> <span class="dt">Long</span><span class="op">)</span></span>
+<span id="cb21-42"><a href="#cb21-42" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb21-43"><a href="#cb21-43" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb21-44"><a href="#cb21-44" aria-hidden="true" tabindex="-1"></a><span class="kw">interface</span> <span class="fu">SubscriptionRepository</span> <span class="op">{</span></span>
+<span id="cb21-45"><a href="#cb21-45" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> <span class="fu">defaultSmsSubscriptionId</span><span class="op">():</span> <span class="dt">Int</span></span>
+<span id="cb21-46"><a href="#cb21-46" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> <span class="fu">activeSubscriptions</span><span class="op">():</span> <span class="dt">List</span><span class="op">&lt;</span><span class="dt">SubInfo</span><span class="op">&gt;</span></span>
+<span id="cb21-47"><a href="#cb21-47" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb21-48"><a href="#cb21-48" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb21-49"><a href="#cb21-49" aria-hidden="true" tabindex="-1"></a><span class="kw">interface</span> <span class="fu">MmsTransport</span> <span class="op">{</span></span>
+<span id="cb21-50"><a href="#cb21-50" aria-hidden="true" tabindex="-1"></a>  suspend <span class="kw">fun</span> <span class="fu">download</span><span class="op">(</span><span class="va">pending</span><span class="op">:</span> <span class="dt">MmsPending</span><span class="op">):</span> <span class="dt">MmsDownloadResult</span></span>
+<span id="cb21-51"><a href="#cb21-51" aria-hidden="true" tabindex="-1"></a>  <span class="fu">suspend</span> <span class="kw">fun</span> <span class="fu">send</span><span class="op">(</span><span class="va">request</span><span class="op">:</span> <span class="dt">MmsSendRequest</span><span class="op">):</span> <span class="dt">MmsSendResult</span></span>
+<span id="cb21-52"><a href="#cb21-52" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
+<h3 id="external-intents">External intents</h3>
+<table>
+<thead>
+<tr>
+<th>Intent</th>
+<th>Handler</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SENDTO sms/smsto/mms/mmsto</td>
+<td>Compose</td>
+</tr>
+<tr>
+<td>SEND text/image</td>
+<td>Compose + attachment</td>
+</tr>
+<tr>
+<td>SMS_DELIVER / WAP_PUSH_DELIVER</td>
+<td>Receivers</td>
+</tr>
+<tr>
+<td>RESPOND_VIA_MESSAGE</td>
+<td>Headless SMS send</td>
+</tr>
+<tr>
+<td>BOOT_COMPLETED</td>
+<td>Reschedule work</td>
+</tr>
+<tr>
+<td>Notification deep link</td>
+<td>Thread by id</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="data-model-changes">Data Model Changes</h2>
+<p>v1 greenfield. Future: Room <code>Migration</code>s only.</p>
+<p><strong>Storage estimates:</strong> ~10–20 MB DB for 10k SMS; MMS
+media dominates; maintenance to delete old media.</p>
+<hr />
+<h2 id="alternatives-considered">Alternatives Considered</h2>
+<h3 id="a1.-system-provider-only-no-room">A1. System provider only (no
+Room)</h3>
+<ul>
+<li><strong>Pros:</strong> Single store<br />
+</li>
+<li><strong>Cons:</strong> No folders/rules/rate metadata<br />
+</li>
+<li><strong>Decision:</strong> Reject — Room + dual-write</li>
+</ul>
+<h3 id="a2.-filter-only-app-without-default-role">A2. Filter-only app
+without default role</h3>
+<ul>
+<li><strong>Pros:</strong> Simpler perms<br />
+</li>
+<li><strong>Cons:</strong> Cannot be full SMS client under Play
+policy<br />
+</li>
+<li><strong>Decision:</strong> Reject</li>
+</ul>
+<h3 id="a3.-ml-on-device-spam">A3. ML on-device spam</h3>
+<ul>
+<li><strong>Pros:</strong> Novel spam<br />
+</li>
+<li><strong>Cons:</strong> Control/privacy/size<br />
+</li>
+<li><strong>Decision:</strong> Defer; regex v1</li>
+</ul>
+<h3 id="a4.-system-dnd-only-no-rate-engine">A4. System DND only (no rate
+engine)</h3>
+<ul>
+<li><strong>Pros:</strong> Less code<br />
+</li>
+<li><strong>Cons:</strong> No Inbox 6h product requirement<br />
+</li>
+<li><strong>Decision:</strong> Reject</li>
+</ul>
+<h3 id="a5.-single-module-app">A5. Single-module app</h3>
+<ul>
+<li><strong>Pros:</strong> Faster scaffold<br />
+</li>
+<li><strong>Cons:</strong> Untestable telephony tangle<br />
+</li>
+<li><strong>Decision:</strong> Multi-module + canonical DAG</li>
+</ul>
+<h3
+id="a6.-java.util.regex-executor-timeout-vs-re2j-vs-process-isolation">A6.
+<code>java.util.regex</code> + executor timeout vs RE2/J vs process
+isolation</h3>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 30%" />
+<col style="width: 30%" />
+</colgroup>
+<thead>
+<tr>
+<th>Option</th>
+<th>Pros</th>
+<th>Cons</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Java regex + Future timeout</td>
+<td>Familiar syntax (backrefs)</td>
+<td><strong>Timeout does not cancel match</strong>; ReDoS risk</td>
+</tr>
+<tr>
+<td><strong>RE2/J (chosen)</strong></td>
+<td>Linear time; simple dependency</td>
+<td>No backrefs/lookaround; dialect education</td>
+</tr>
+<tr>
+<td>Separate <code>:regex</code> process + kill</td>
+<td>Hard kill</td>
+<td>IPC complexity, UX latency, battery</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Decision:</strong> RE2/J (KD-7). Process isolation reserved
+if RE2 dialect proves insufficient for power users.</li>
+</ul>
+<h3 id="a7.-blockednumbercontract-silence-vs-spam-folder">A7.
+<code>BlockedNumberContract</code> silence vs Spam folder</h3>
+<ul>
+<li><strong>Pros:</strong> System integration<br />
+</li>
+<li><strong>Cons:</strong> Less visible/configurable than regex folder;
+different UX<br />
+</li>
+<li><strong>Decision:</strong> Regex Spam folder v1; optional read of
+blocked numbers later</li>
+</ul>
+<h3 id="a8.-sms-only-production-vs-mms-in-first-release">A8. SMS-only
+production vs MMS-in-first-release</h3>
+<ul>
+<li><strong>Pros of SMS-only milestone:</strong> Ship
+folders/spam/notify earlier; avoid APN sinkhole<br />
+</li>
+<li><strong>Cons:</strong> Incomplete “messaging app” story<br />
+</li>
+<li><strong>Decision:</strong> SMS-only <strong>production</strong>
+milestone; MMS beta behind flag (KD-18)</li>
+</ul>
+<h3 id="a9.-multi-process-telephony">A9. Multi-process
+<code>:telephony</code></h3>
+<ul>
+<li><strong>Pros:</strong> Crash isolation for PDU/HTTP<br />
+</li>
+<li><strong>Cons:</strong> IPC, dual Room, complexity<br />
+</li>
+<li><strong>Decision:</strong> Single process v1</li>
+</ul>
+<hr />
+<h2 id="security-privacy-considerations">Security &amp; Privacy
+Considerations</h2>
+<table>
+<colgroup>
+<col style="width: 26%" />
+<col style="width: 33%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>Threat</th>
+<th>Severity</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Malicious read of messages via exported provider</td>
+<td>High</td>
+<td>No exported message ContentProvider; FileProvider non-exported</td>
+</tr>
+<tr>
+<td>Exported receiver abuse</td>
+<td>Medium</td>
+<td>System <code>BROADCAST_SMS</code> / <code>BROADCAST_WAP_PUSH</code>
+permission on receivers</td>
+</tr>
+<tr>
+<td>ReDoS</td>
+<td>Medium</td>
+<td>RE2/J + input caps + classify budget fail-open</td>
+</tr>
+<tr>
+<td>MMS content-location abuse</td>
+<td>Medium</td>
+<td>http(s) only; no file/content schemes; carrier bind path</td>
+</tr>
+<tr>
+<td>FileProvider over-grant</td>
+<td>Medium</td>
+<td>Paths limited to <code>mms/</code> + share cache; per-URI read
+grants</td>
+</tr>
+<tr>
+<td>Premium SMS fraud</td>
+<td>Medium</td>
+<td>Rely on system premium SMS confirmation; show send failures; no
+auto-send loops</td>
+</tr>
+<tr>
+<td>Clipboard / log leakage</td>
+<td>Medium</td>
+<td>Never log bodies in release; diagnostics ring buffer redacts
+body/subject (length + hash only)</td>
+</tr>
+<tr>
+<td>Screenshot leakage</td>
+<td>Low</td>
+<td>Optional FLAG_SECURE</td>
+</tr>
+<tr>
+<td>Cloud exfiltration</td>
+<td>High if misbuilt</td>
+<td>INTERNET only for MMSC; no analytics SDK; code review gate</td>
+</tr>
+<tr>
+<td>Backup leakage</td>
+<td>Medium</td>
+<td>Exclude MMS media from backup; document allowBackup</td>
+</tr>
+<tr>
+<td>Debug diagnostics export</td>
+<td>Medium</td>
+<td>Share diagnostics <strong>without</strong> message bodies;
+user-visible confirmation</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Play:</strong> Primary purpose is SMS messaging; privacy
+policy required; role before SMS permissions.</p>
+<hr />
+<h2 id="observability">Observability</h2>
+<h3 id="logging">Logging</h3>
+<p>Tags: <code>SmsIngest</code>, <code>MmsDownload</code>,
+<code>MmsSend</code>, <code>Spam</code>, <code>Notify</code>,
+<code>Role</code>, <code>ProviderSync</code>, <code>Import</code>.<br />
+Release: no bodies. Debug: gated.</p>
+<h3 id="local-metrics">Local metrics</h3>
+<p><code>sms_received</code>, <code>sms_sent_ok/fail</code>,
+<code>mms_download_ok/fail</code>, <code>mms_send_ok/fail</code>,
+<code>mms_ack_fail</code>, <code>spam_matched</code>,
+<code>notify_shown</code>, <code>notify_suppressed</code>,
+<code>regex_budget_exceeded</code>, <code>provider_write_fail</code>,
+<code>reconcile_runs</code>, <code>import_runs</code>.</p>
+<h3 id="diagnostics-screen">Diagnostics screen</h3>
+<ul>
+<li><code>isDefault</code>, <code>lastSmsIngestAge</code>,
+<code>pendingMmsCount</code>, <code>importLockHeld</code>,
+<code>lastProviderWriteError</code>, role/permission checklist.</li>
+<li>Watchdog: if default and <code>lastSmsIngestAge</code> huge while
+user expects traffic—informational only (cannot detect all OEM
+drops).</li>
+</ul>
+<h3 id="alerting">Alerting</h3>
+<p>In-app banners: not default; MMS failing; notifications denied.</p>
+<hr />
+<h2 id="rollout-plan">Rollout Plan</h2>
+<h3 id="feature-flags">Feature flags</h3>
+<ul>
+<li><code>mms_enabled</code> (default false until carrier QA)</li>
+<li><code>spam_reclassify_on_rule_save</code></li>
+<li><code>conversation_notifications</code></li>
+<li><code>dual_sim_picker</code></li>
+<li><code>import_on_role_granted</code></li>
+</ul>
+<h3 id="staged-delivery">Staged delivery</h3>
+<ol type="1">
+<li>SMS production track (role, send/receive, folders, contacts, spam,
+notifications, SMS import)<br />
+</li>
+<li>MMS beta flag-on for testers<br />
+</li>
+<li>MMS default-on after success criteria</li>
+</ol>
+<h3 id="rollback">Rollback</h3>
+<ul>
+<li>User switches default SMS app away → previous app handles new
+messages; our Room retained read-only.</li>
+<li>Re-grant → catch-up reconcile.</li>
+<li>Feature flags kill MMS without uninstall.</li>
+<li>No “disable dual-write while default” flag (would violate
+default-app duties)—if emergency, user must change default app.</li>
+</ul>
+<hr />
+<h2 id="risk-mitigations">Risk Mitigations</h2>
+<table>
+<colgroup>
+<col style="width: 21%" />
+<col style="width: 35%" />
+<col style="width: 42%" />
+</colgroup>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Severity</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OEM SMS quirks</td>
+<td>High</td>
+<td>Idempotency + PDU hash; subId extraction order; device lab;
+diagnostics</td>
+</tr>
+<tr>
+<td>Default-app UX / Play order</td>
+<td>High</td>
+<td>Onboarding; role-before-perms; not-default mode table</td>
+</tr>
+<tr>
+<td>MMS reliability</td>
+<td>High</td>
+<td>requestNetwork; per-sub APN; roaming policy; multi-PR transport;
+success criteria limited</td>
+</tr>
+<tr>
+<td>Regex ReDoS</td>
+<td>Medium</td>
+<td>RE2/J not Java timeout myth; budget fail-open</td>
+</tr>
+<tr>
+<td>POST_NOTIFICATIONS</td>
+<td>Medium</td>
+<td>Request after role; in-app badges; settings link</td>
+</tr>
+<tr>
+<td>Dual-SIM</td>
+<td>Medium</td>
+<td>Extraction order + tests; send picker</td>
+</tr>
+<tr>
+<td>Dual-write races</td>
+<td>High</td>
+<td>Saga + reconcile workers + self_write_log</td>
+</tr>
+<tr>
+<td>Import vs live SMS</td>
+<td>Medium</td>
+<td>Single-flight + observer pause/coalesce + watermark catch-up</td>
+</tr>
+<tr>
+<td>Group identity OEM drift</td>
+<td>Medium</td>
+<td>providerThreadId preferred; per-message senderAddress</td>
+</tr>
+<tr>
+<td>Battery</td>
+<td>Medium</td>
+<td>Short receivers; WM for long work</td>
+</tr>
+<tr>
+<td>Premium SMS</td>
+<td>Medium</td>
+<td>System dialogs; visible failures</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="testing-strategy">Testing Strategy</h2>
+<h3 id="unit-jvm-merge-gate-for-domain-prs">Unit (JVM) — merge gate for
+domain PRs</h3>
+<ul>
+<li>FolderRouter normative function + override matrix + group examples
+table<br />
+</li>
+<li>SpamClassifier RE2: order, BOTH=OR, budget, caps<br />
+</li>
+<li>NotificationPolicyEngine: atomic intervals with fake elapsed clock;
+summary vs full; mute precedence<br />
+</li>
+<li>Idempotency key stability<br />
+</li>
+<li>Subscription extra extraction with fixture bundles</li>
+</ul>
+<h3 id="instrumentation">Instrumentation</h3>
+<ul>
+<li>Room migrations; dual-write saga with fake ContentProvider<br />
+</li>
+<li>Import single-flight</li>
+</ul>
+<h3 id="pr-acceptance-mapping-summary">PR acceptance mapping
+(summary)</h3>
+<table>
+<thead>
+<tr>
+<th>PR area</th>
+<th>Required tests before merge</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Domain</td>
+<td>Folder/spam/notify unit tests green in CI</td>
+</tr>
+<tr>
+<td>Data</td>
+<td>DAO + migration tests</td>
+</tr>
+<tr>
+<td>SMS ingest</td>
+<td>Idempotency + subId fixtures; fake writer</td>
+</tr>
+<tr>
+<td>Notify</td>
+<td>Engine unit + channel smoke</td>
+</tr>
+<tr>
+<td>MMS</td>
+<td>Transport unit with mock network; device carrier manual</td>
+</tr>
+</tbody>
+</table>
+<h3 id="manual">Manual</h3>
+<p>Physical SIM SMS; dual-SIM; Pixel MMS carrier; role revoke/regrant;
+API 33 notification deny; Samsung/Xiaomi smoke.</p>
+<hr />
+<h2 id="open-questions">Open Questions</h2>
+<p>All load-bearing product questions resolved into Key Decisions
+(including user resolutions on 2026-07-11):</p>
+<table>
+<thead>
+<tr>
+<th>Former open question</th>
+<th>Resolution</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MMS max size</td>
+<td><strong>KD-21</strong>: fixed 1 MB clamp</td>
+</tr>
+<tr>
+<td>BlockedNumberContract</td>
+<td><strong>KD-22</strong>: v1.1 import into Spam</td>
+</tr>
+<tr>
+<td>Local JSON export</td>
+<td><strong>KD-23</strong>: after SMS production</td>
+</tr>
+<tr>
+<td>SQLCipher</td>
+<td><strong>KD-24</strong>: no — device encryption only</td>
+</tr>
+</tbody>
+</table>
+<p>No blocking open questions remain for implementation of PR 1–11.</p>
+<hr />
+<h2 id="references">References</h2>
+<ul>
+<li><a
+href="https://android-developers.googleblog.com/2013/10/getting-your-sms-apps-ready-for-kitkat.html">Getting
+Your SMS Apps Ready for KitKat</a><br />
+</li>
+<li><a
+href="https://developer.android.com/guide/topics/permissions/default-handlers">Permissions
+used only in default handlers</a><br />
+</li>
+<li><code>RoleManager.ROLE_SMS</code>, <code>Telephony.Sms</code>,
+<code>Telephony.Mms</code>, <code>Telephony.Threads</code><br />
+</li>
+<li>RE2/J: <code>com.google.re2j</code><br />
+</li>
+<li><code>ConnectivityManager.requestNetwork</code>,
+<code>NET_CAPABILITY_MMS</code><br />
+</li>
+<li>Jetpack Room, WorkManager, Compose, Hilt<br />
+</li>
+<li>AOSP MMS PDU libraries</li>
+</ul>
+<hr />
+<h2 id="pr-plan">PR Plan</h2>
+<p>Each PR is <strong>compile-green and independently
+reviewable</strong>. Feature-complete UX may require several PRs. Unit
+tests are merge gates where noted. <strong>Parallelism:</strong> PR 2 ∥
+PR 4 after PR 1; PR 3 needs PR 2.</p>
+<hr />
+<h3 id="pr-1-project-scaffold">PR 1 — Project scaffold</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>chore: initialize srw-sms multi-module project + CI</code></li>
+<li><strong>Files:</strong> Gradle modules per canonical DAG, version
+catalog, Hilt app stub, CI <code>./gradlew test assembleDebug</code>,
+<code>.gitignore</code></li>
+<li><strong>Deps:</strong> none</li>
+<li><strong>Description:</strong> Empty Compose MainActivity; enforce
+module dependency rules (telephony must not depend on data).</li>
+</ul>
+<hr />
+<h3 id="pr-2-domain-models-pure-logic">PR 2 — Domain models + pure
+logic</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat(domain): FolderRouter, SpamClassifier (RE2), NotificationPolicyEngine</code></li>
+<li><strong>Files:</strong> <code>core:model</code>,
+<code>domain</code>, RE2/J dependency on domain or common, JVM tests as
+<strong>merge gate</strong></li>
+<li><strong>Deps:</strong> PR 1</li>
+<li><strong>Description:</strong> Normative folder algorithm, RE2
+classifier with budget, atomic rate-limiter logic with injectable
+elapsed clock. No Android SMS APIs.</li>
+</ul>
+<hr />
+<h3 id="pr-3-room-schema-repositories">PR 3 — Room schema +
+repositories</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat(data): Room schema (overrides, idempotency, rate state) + repos</code></li>
+<li><strong>Files:</strong> entities/DAOs including
+<code>folderOverride</code>, <code>idempotencyKey</code>,
+<code>self_write_log</code>, <code>pending_reconcile</code>; repo impls
+of domain ports</li>
+<li><strong>Deps:</strong> PR 2</li>
+<li><strong>Description:</strong> Freeze v1 schema; migration test
+harness; Flow queries by folder.</li>
+</ul>
+<hr />
+<h3 id="pr-4-default-sms-role-complete-manifest-eligibility">PR 4 —
+Default SMS role + complete manifest eligibility</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat: ROLE_SMS onboarding + four eligibility components (stubs)</code></li>
+<li><strong>Files:</strong> Full manifest (activity SEND/SENDTO filters,
+receivers, headless service, FileProvider paths),
+<code>SmsRoleController</code>, onboarding UI, not-default banner</li>
+<li><strong>Deps:</strong> PR 1 (parallel with PR 2/3)</li>
+<li><strong>Description:</strong> Selectable as default SMS app;
+role-before-permission flow; stubs do not crash. No WRITE_SMS
+permission.</li>
+</ul>
+<hr />
+<h3 id="pr-5-contacts-resolution-minimal-sms-receive-ingest">PR 5 —
+Contacts resolution (minimal) + SMS receive ingest</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat: ContactRepository + SMS_DELIVER ingest dual-write saga</code></li>
+<li><strong>Files:</strong> Contacts adapter + READ_CONTACTS UX;
+<code>SmsDeliverReceiver</code>; <code>TelephonySmsWriter</code>;
+<code>IngestSmsUseCase</code> (provider → classify → Room → folder);
+subId extraction; idempotency; multipart buffer</li>
+<li><strong>Deps:</strong> PR 2, PR 3, PR 4</li>
+<li><strong>Description:</strong> Correct Contacts vs Inbox from first
+SMS. Failure-aware saga + reconcile worker stubs.
+<strong>Acceptance:</strong> unit tests for subId fixtures + folder on
+ingest; manual SMS receive on device.</li>
+</ul>
+<p><em>Note: Previously contacts were PR 8—now required on critical
+path.</em></p>
+<hr />
+<h3 id="pr-6-sms-send-compose-ui-headless-sms-segment-counter">PR 6 —
+SMS send, compose UI, headless SMS, segment counter</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat: SMS send path, compose, HeadlessSmsSendService, segment counter</code></li>
+<li><strong>Files:</strong> <code>SmsSender</code>, sent/delivered
+receivers, compose/thread UI, dual-SIM picker, headless service
+<strong>real SMS send</strong>, <code>divideMessage</code> segment
+hint</li>
+<li><strong>Deps:</strong> PR 5</li>
+<li><strong>Description:</strong> Send multipart SMS; SENDTO;
+quick-reply works; premium SMS relies on system UI.</li>
+</ul>
+<hr />
+<h3 id="pr-7-sms-history-import-single-flight-observer">PR 7 — SMS
+history import (single-flight) + observer</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat: SMS provider import + ContentObserver with pause/coalesce</code></li>
+<li><strong>Files:</strong> Import worker, watermark, self_write_log,
+observer, progress on first default grant</li>
+<li><strong>Deps:</strong> PR 5</li>
+<li><strong>Description:</strong> Becoming default populates history
+(SMS). MMS import deferred. <strong>Acceptance:</strong> no duplicate
+threads under concurrent live SMS; single-flight lock.</li>
+</ul>
+<hr />
+<h3 id="pr-8-folder-ui-inbox-contacts-spam">PR 8 — Folder UI (Inbox /
+Contacts / Spam)</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat(ui): three-folder navigation + thread list/detail</code></li>
+<li><strong>Files:</strong> nav, badges, empty states, move-to /
+not-spam actions wiring overrides</li>
+<li><strong>Deps:</strong> PR 3, PR 5 (ideally PR 6 for
+send-from-thread)</li>
+<li><strong>Description:</strong> Browse folders with correct data; deep
+navigation to thread.</li>
+</ul>
+<hr />
+<h3 id="pr-9-contact-polish-photos-observer-refresh">PR 9 — Contact
+polish (photos, observer refresh)</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat: contact photos + throttled Contacts observer recompute</code></li>
+<li><strong>Files:</strong> photo binding, debounce refresh,
+contact-delete → folder recompute</li>
+<li><strong>Deps:</strong> PR 5, PR 8</li>
+<li><strong>Description:</strong> UX polish on top of minimal resolve in
+PR 5.</li>
+</ul>
+<hr />
+<h3 id="pr-10-spam-rules-ui-reclassify-worker">PR 10 — Spam rules UI +
+reclassify worker</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat: spam rules settings, RE2 validation UX, test harness, reclassify</code></li>
+<li><strong>Files:</strong> rule editor, examples disabled, WorkManager
+bulk reclassify</li>
+<li><strong>Deps:</strong> PR 2, PR 3, PR 8</li>
+<li><strong>Description:</strong> CRUD/reorder; BOTH=OR copy; invalid
+pattern errors; optional reclassify on save.</li>
+</ul>
+<hr />
+<h3 id="pr-11-notifications-deep-links-mark-read-dual-write">PR 11 —
+Notifications + deep links + mark-read dual-write</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat: per-folder notification policy, summary, deep link, mark read</code></li>
+<li><strong>Files:</strong> channels, <code>Notifier</code> impl
+(single-thread), rate state DAO, POST_NOTIFICATIONS, MessagingStyle,
+intent → thread, <code>markRead</code> Room+provider</li>
+<li><strong>Deps:</strong> PR 5, PR 8, PR 2</li>
+<li><strong>Description:</strong> Inbox 6h global; Contacts immediate;
+Spam off; suppress summary behavior; open thread from notification; mark
+read dual-write.</li>
+</ul>
+<hr />
+<h3 id="pr-12-mms-notification-persist-pending-queue">PR 12 — MMS
+notification persist + pending queue</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat(mms): WAP_PUSH parse, URL policy, mms_pending, flag gate</code></li>
+<li><strong>Files:</strong> <code>MmsWapPushReceiver</code>, PDU notif
+parse (vendored start), pending table, <code>mms_enabled</code> flag;
+<strong>add <code>INTERNET</code> + <code>ACCESS_NETWORK_STATE</code> +
+About privacy copy</strong></li>
+<li><strong>Deps:</strong> PR 5, PR 3</li>
+<li><strong>Description:</strong> No download yet—persist + UI “MMS
+pending / MMS disabled”. First APK variant that may declare network
+permission (KD-10).</li>
+</ul>
+<hr />
+<h3 id="pr-13-mms-download-transport-requestnetwork-apn">PR 13 — MMS
+download transport (requestNetwork + APN)</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat(mms): download worker with MMS network bind + APN proxy</code></li>
+<li><strong>Files:</strong> <code>MmsTransport</code>,
+<code>MmsDownloadWorker</code>, roaming policy, mobile-data CTA,
+retries, metrics; <strong><code>MmsForegroundService</code> +
+<code>FOREGROUND_SERVICE_DATA_SYNC</code> if FGS used</strong></li>
+<li><strong>Deps:</strong> PR 12</li>
+<li><strong>Description:</strong> RetrieveConf bytes on disk; still may
+not UI-display fully.</li>
+</ul>
+<hr />
+<h3 id="pr-14-mms-provider-write-attachments-ui">PR 14 — MMS provider
+write + attachments UI</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat(mms): write Telephony MMS + show attachments in thread</code></li>
+<li><strong>Files:</strong> <code>TelephonyMmsWriter</code>, part
+storage, FileProvider share, folder/spam/notify on MMS</li>
+<li><strong>Deps:</strong> PR 13, PR 11</li>
+<li><strong>Description:</strong> End-to-end inbound MMS when flag on;
+NotifyResp/Ack.</li>
+</ul>
+<hr />
+<h3 id="pr-15-mms-send-group-compose">PR 15 — MMS send + group
+compose</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat(mms): send MMS, attachment picker, multi-recipient group</code></li>
+<li><strong>Files:</strong> <code>MmsSendWorker</code>, compose
+attachments, group thread UX, size limits</li>
+<li><strong>Deps:</strong> PR 14, PR 6</li>
+<li><strong>Description:</strong> Outbound MMS + groups; carriers
+without data fail with CTA.</li>
+</ul>
+<hr />
+<h3 id="pr-16-mms-import-full-reconcile-hardening">PR 16 — MMS import +
+full reconcile hardening</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>feat: MMS history import + dual-write reconcile hardening</code></li>
+<li><strong>Files:</strong> import MMS parts best-effort, reconcile
+workers, delete dual-write polish</li>
+<li><strong>Deps:</strong> PR 7, PR 14</li>
+<li><strong>Description:</strong> Complete KD-12 for MMS; orphan media
+GC.</li>
+</ul>
+<hr />
+<h3 id="pr-17-diagnostics-dual-sim-polish-permission-recovery">PR 17 —
+Diagnostics, dual-SIM polish, permission recovery</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>chore: diagnostics watchdogs, dual-SIM labels, permission recovery UX</code></li>
+<li><strong>Files:</strong> diagnostics screen, metrics, OEM fixes,
+not-default operability polish</li>
+<li><strong>Deps:</strong> PR 11–15 as available</li>
+<li><strong>Description:</strong> Production readiness for SMS track;
+MMS diagnostics when enabled.</li>
+</ul>
+<hr />
+<h3 id="pr-18-instrumentation-suite-expansion">PR 18 — Instrumentation
+suite expansion</h3>
+<ul>
+<li><strong>Title:</strong>
+<code>test: instrumentation for import, notify, folder integration</code></li>
+<li><strong>Files:</strong> <code>androidTest</code>, emulator CI API
+31/34</li>
+<li><strong>Deps:</strong> PR 3, PR 7, PR 11</li>
+<li><strong>Description:</strong> Expand beyond unit gates; manual
+carrier plan documented in README.</li>
+</ul>
+<hr />
+<h2 id="appendix-a-failure-aware-ingest-pseudocode">Appendix A —
+Failure-aware ingest pseudocode</h2>
+<p>Aligned with the <strong>normative durability rule</strong>: Room (or
+full-payload pending file) always before receiver <code>finish()</code>;
+provider is best-effort dual-write.</p>
+<div class="sourceCode" id="cb22"><pre
+class="sourceCode kotlin"><code class="sourceCode kotlin"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a>suspend <span class="kw">fun</span> <span class="fu">ingestSms</span><span class="op">(</span><span class="va">inbound</span><span class="op">:</span> <span class="dt">InboundSms</span><span class="op">,</span> <span class="va">intentPdus</span><span class="op">:</span> <span class="dt">Array</span>&lt;<span class="va">ByteArray</span>&gt;?<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">key</span> <span class="op">=</span> idempotencyKey<span class="op">(</span>inbound<span class="op">,</span> intentPdus<span class="op">)</span></span>
+<span id="cb22-3"><a href="#cb22-3" aria-hidden="true" tabindex="-1"></a>  messageRepo<span class="op">.</span>findByIdempotencyKey<span class="op">(</span>key<span class="op">)?.</span>let <span class="op">{</span> <span class="kw">return</span> <span class="op">}</span></span>
+<span id="cb22-4"><a href="#cb22-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-5"><a href="#cb22-5" aria-hidden="true" tabindex="-1"></a>  <span class="co">// Classify early (fail-open); does not depend on provider</span></span>
+<span id="cb22-6"><a href="#cb22-6" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">match</span> <span class="op">=</span> spamClassifier<span class="op">.</span>classify<span class="op">(</span>inbound<span class="op">.</span>address<span class="op">,</span> inbound<span class="op">.</span>body<span class="op">)</span></span>
+<span id="cb22-7"><a href="#cb22-7" aria-hidden="true" tabindex="-1"></a>  contactRepo<span class="op">.</span>resolve<span class="op">(</span>inbound<span class="op">.</span>address<span class="op">)</span> <span class="co">// warms cache; folder uses participants after upsert</span></span>
+<span id="cb22-8"><a href="#cb22-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-9"><a href="#cb22-9" aria-hidden="true" tabindex="-1"></a>  <span class="co">// Best-effort provider insert (interop). Failure must NOT skip durable app storage.</span></span>
+<span id="cb22-10"><a href="#cb22-10" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">providerResult</span> <span class="op">=</span> runCatching <span class="op">{</span> telephonyWriter<span class="op">.</span>insertInbox<span class="op">(</span>inbound<span class="op">)</span> <span class="op">}</span></span>
+<span id="cb22-11"><a href="#cb22-11" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">providerId</span> <span class="op">=</span> providerResult<span class="op">.</span>getOrNull<span class="op">()?.</span>id</span>
+<span id="cb22-12"><a href="#cb22-12" aria-hidden="true" tabindex="-1"></a>  <span class="cf">if</span> <span class="op">(</span>providerId <span class="op">!=</span> <span class="kw">null</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb22-13"><a href="#cb22-13" aria-hidden="true" tabindex="-1"></a>    selfWriteLog<span class="op">.</span>recordSmsInsert<span class="op">(</span>providerId<span class="op">)</span></span>
+<span id="cb22-14"><a href="#cb22-14" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span> <span class="cf">else</span> <span class="op">{</span></span>
+<span id="cb22-15"><a href="#cb22-15" aria-hidden="true" tabindex="-1"></a>    metrics<span class="op">.</span>providerWriteFail<span class="op">++</span></span>
+<span id="cb22-16"><a href="#cb22-16" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Worker carries full payload (not just key) so retry does not need provider row</span></span>
+<span id="cb22-17"><a href="#cb22-17" aria-hidden="true" tabindex="-1"></a>    providerWriteWorker<span class="op">.</span>enqueueInsert<span class="op">(</span>inbound<span class="op">,</span> key<span class="op">,</span> intentPdus<span class="op">)</span></span>
+<span id="cb22-18"><a href="#cb22-18" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb22-19"><a href="#cb22-19" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-20"><a href="#cb22-20" aria-hidden="true" tabindex="-1"></a>  <span class="co">// MANDATORY durable persist — exclusive SMS_DELIVER means this is the only copy</span></span>
+<span id="cb22-21"><a href="#cb22-21" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">msg</span> <span class="op">=</span> <span class="cf">try</span> <span class="op">{</span></span>
+<span id="cb22-22"><a href="#cb22-22" aria-hidden="true" tabindex="-1"></a>    messageRepo<span class="op">.</span>upsertInbound<span class="op">(</span></span>
+<span id="cb22-23"><a href="#cb22-23" aria-hidden="true" tabindex="-1"></a>      InboundMessageDraft<span class="op">(</span></span>
+<span id="cb22-24"><a href="#cb22-24" aria-hidden="true" tabindex="-1"></a>        idempotencyKey <span class="op">=</span> key<span class="op">,</span></span>
+<span id="cb22-25"><a href="#cb22-25" aria-hidden="true" tabindex="-1"></a>        providerSmsId <span class="op">=</span> providerId<span class="op">,</span></span>
+<span id="cb22-26"><a href="#cb22-26" aria-hidden="true" tabindex="-1"></a>        senderAddress <span class="op">=</span> inbound<span class="op">.</span>address<span class="op">,</span></span>
+<span id="cb22-27"><a href="#cb22-27" aria-hidden="true" tabindex="-1"></a>        body <span class="op">=</span> inbound<span class="op">.</span>body<span class="op">,</span></span>
+<span id="cb22-28"><a href="#cb22-28" aria-hidden="true" tabindex="-1"></a>        timestamp <span class="op">=</span> inbound<span class="op">.</span>timestamp<span class="op">,</span></span>
+<span id="cb22-29"><a href="#cb22-29" aria-hidden="true" tabindex="-1"></a>        subscriptionId <span class="op">=</span> inbound<span class="op">.</span>subscriptionId<span class="op">,</span></span>
+<span id="cb22-30"><a href="#cb22-30" aria-hidden="true" tabindex="-1"></a>        isSpam <span class="op">=</span> match <span class="op">!=</span> <span class="kw">null</span><span class="op">,</span></span>
+<span id="cb22-31"><a href="#cb22-31" aria-hidden="true" tabindex="-1"></a>        spamRuleId <span class="op">=</span> match<span class="op">?.</span>ruleId<span class="op">,</span></span>
+<span id="cb22-32"><a href="#cb22-32" aria-hidden="true" tabindex="-1"></a>        needsProviderSync <span class="op">=</span> providerId <span class="op">==</span> <span class="kw">null</span><span class="op">,</span></span>
+<span id="cb22-33"><a href="#cb22-33" aria-hidden="true" tabindex="-1"></a>      <span class="op">)</span></span>
+<span id="cb22-34"><a href="#cb22-34" aria-hidden="true" tabindex="-1"></a>    <span class="op">)</span></span>
+<span id="cb22-35"><a href="#cb22-35" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span> <span class="cf">catch</span> <span class="op">(</span>t<span class="op">:</span> Throwable<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb22-36"><a href="#cb22-36" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Last resort before finish(): survive Room outage</span></span>
+<span id="cb22-37"><a href="#cb22-37" aria-hidden="true" tabindex="-1"></a>    pendingSmsFileStore<span class="op">.</span>write<span class="op">(</span>key<span class="op">,</span> inbound<span class="op">,</span> intentPdus<span class="op">,</span> match<span class="op">)</span></span>
+<span id="cb22-38"><a href="#cb22-38" aria-hidden="true" tabindex="-1"></a>    pendingSmsDrainWorker<span class="op">.</span>enqueue<span class="op">(</span>key<span class="op">)</span></span>
+<span id="cb22-39"><a href="#cb22-39" aria-hidden="true" tabindex="-1"></a>    <span class="kw">throw</span> t <span class="co">// goAsync still finishes after catch in receiver wrapper if file write OK</span></span>
+<span id="cb22-40"><a href="#cb22-40" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb22-41"><a href="#cb22-41" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-42"><a href="#cb22-42" aria-hidden="true" tabindex="-1"></a>  messageRepo<span class="op">.</span>recomputeThreadFolder<span class="op">(</span>msg<span class="op">.</span>threadId<span class="op">)</span> <span class="co">// loads messages for thread internally</span></span>
+<span id="cb22-43"><a href="#cb22-43" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">thread</span> <span class="op">=</span> messageRepo<span class="op">.</span>getThread<span class="op">(</span>msg<span class="op">.</span>threadId<span class="op">)</span></span>
+<span id="cb22-44"><a href="#cb22-44" aria-hidden="true" tabindex="-1"></a>  notifier<span class="op">.</span>onNewMessage<span class="op">(</span>thread<span class="op">,</span> msg<span class="op">,</span> thread<span class="op">.</span>folder<span class="op">)</span></span>
+<span id="cb22-45"><a href="#cb22-45" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb22-46"><a href="#cb22-46" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-47"><a href="#cb22-47" aria-hidden="true" tabindex="-1"></a><span class="co">/** Receiver wrapper: finish() only after upsertInbound OR pendingSmsFileStore.write succeeds. */</span></span></code></pre></div>
+<h3 id="appendix-a2-delete-dual-write-anti-resurrection">Appendix A2 —
+Delete dual-write (anti-resurrection)</h3>
+<div class="sourceCode" id="cb23"><pre
+class="sourceCode kotlin"><code class="sourceCode kotlin"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a>suspend <span class="kw">fun</span> <span class="fu">deleteMessage</span><span class="op">(</span><span class="va">messageId</span><span class="op">:</span> <span class="dt">Long</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb23-2"><a href="#cb23-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">msg</span> <span class="op">=</span> messageRepo<span class="op">.</span>getMessage<span class="op">(</span>messageId<span class="op">)</span> <span class="op">?:</span> <span class="kw">return</span></span>
+<span id="cb23-3"><a href="#cb23-3" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">providerId</span> <span class="op">=</span> msg<span class="op">.</span>providerSmsId</span>
+<span id="cb23-4"><a href="#cb23-4" aria-hidden="true" tabindex="-1"></a>  <span class="cf">if</span> <span class="op">(</span>providerId <span class="op">==</span> <span class="kw">null</span><span class="op">)</span> <span class="op">{</span></span>
+<span id="cb23-5"><a href="#cb23-5" aria-hidden="true" tabindex="-1"></a>    messageRepo<span class="op">.</span>hardDelete<span class="op">(</span>messageId<span class="op">)</span></span>
+<span id="cb23-6"><a href="#cb23-6" aria-hidden="true" tabindex="-1"></a>    providerWriteWorker<span class="op">.</span>cancelInsert<span class="op">(</span>msg<span class="op">.</span>idempotencyKey<span class="op">)</span></span>
+<span id="cb23-7"><a href="#cb23-7" aria-hidden="true" tabindex="-1"></a>    <span class="kw">return</span></span>
+<span id="cb23-8"><a href="#cb23-8" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb23-9"><a href="#cb23-9" aria-hidden="true" tabindex="-1"></a>  <span class="kw">val</span> <span class="va">deleted</span> <span class="op">=</span> runCatching <span class="op">{</span> telephonyWriter<span class="op">.</span>delete<span class="op">(</span>providerId<span class="op">)</span> <span class="op">}.</span>getOrDefault<span class="op">(</span><span class="kw">false</span><span class="op">)</span></span>
+<span id="cb23-10"><a href="#cb23-10" aria-hidden="true" tabindex="-1"></a>  <span class="cf">if</span> <span class="op">(</span>deleted<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb23-11"><a href="#cb23-11" aria-hidden="true" tabindex="-1"></a>    selfWriteLog<span class="op">.</span>recordSmsDelete<span class="op">(</span>providerId<span class="op">)</span></span>
+<span id="cb23-12"><a href="#cb23-12" aria-hidden="true" tabindex="-1"></a>    pendingProviderDelete<span class="op">.</span>remove<span class="op">(</span>providerId<span class="op">)</span></span>
+<span id="cb23-13"><a href="#cb23-13" aria-hidden="true" tabindex="-1"></a>    messageRepo<span class="op">.</span>hardDelete<span class="op">(</span>messageId<span class="op">)</span></span>
+<span id="cb23-14"><a href="#cb23-14" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span> <span class="cf">else</span> <span class="op">{</span></span>
+<span id="cb23-15"><a href="#cb23-15" aria-hidden="true" tabindex="-1"></a>    <span class="co">// Gate MUST exist before Room row disappears</span></span>
+<span id="cb23-16"><a href="#cb23-16" aria-hidden="true" tabindex="-1"></a>    pendingProviderDelete<span class="op">.</span>upsert<span class="op">(</span>providerId<span class="op">,</span> roomMessageId <span class="op">=</span> messageId<span class="op">)</span></span>
+<span id="cb23-17"><a href="#cb23-17" aria-hidden="true" tabindex="-1"></a>    messageRepo<span class="op">.</span>hardDelete<span class="op">(</span>messageId<span class="op">)</span> <span class="co">// UX: gone; worker retries provider delete</span></span>
+<span id="cb23-18"><a href="#cb23-18" aria-hidden="true" tabindex="-1"></a>    providerDeleteWorker<span class="op">.</span>enqueue<span class="op">(</span>providerId<span class="op">)</span></span>
+<span id="cb23-19"><a href="#cb23-19" aria-hidden="true" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb23-20"><a href="#cb23-20" aria-hidden="true" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb23-21"><a href="#cb23-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb23-22"><a href="#cb23-22" aria-hidden="true" tabindex="-1"></a><span class="co">// Observer / import:</span></span>
+<span id="cb23-23"><a href="#cb23-23" aria-hidden="true" tabindex="-1"></a><span class="co">// if providerId in pendingProviderDelete → skip upsert (never resurrect)</span></span></code></pre></div>
+<h2 id="appendix-b-message-level-spam-contact-inputs">Appendix B —
+Message-level spam × contact inputs</h2>
+<table>
+<thead>
+<tr>
+<th>isSpam</th>
+<th>hasKnownContact</th>
+<th>Automatic folder <em>before</em> override</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>true</td>
+<td>true</td>
+<td><strong>Spam</strong></td>
+</tr>
+<tr>
+<td>true</td>
+<td>false</td>
+<td><strong>Spam</strong></td>
+</tr>
+<tr>
+<td>false</td>
+<td>true</td>
+<td><strong>Contacts</strong></td>
+</tr>
+<tr>
+<td>false</td>
+<td>false</td>
+<td><strong>Inbox</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Thread folder always applies <code>folderOverride</code> first; see
+normative recompute.</p>
+<h2 id="appendix-c-default-notification-matrix">Appendix C — Default
+notification matrix</h2>
+<table>
+<thead>
+<tr>
+<th>Folder</th>
+<th>Notify</th>
+<th>Min interval</th>
+<th>Scope</th>
+<th>On suppress</th>
+<th>Preview</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Contacts</td>
+<td>Yes</td>
+<td>0</td>
+<td>PER_THREAD</td>
+<td>n/a</td>
+<td>Name + body</td>
+</tr>
+<tr>
+<td>Inbox</td>
+<td>Yes</td>
+<td>6 hours</td>
+<td>GLOBAL_FOLDER</td>
+<td>LOW summary</td>
+<td>Name only</td>
+</tr>
+<tr>
+<td>Spam</td>
+<td>No</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>n/a</td>
+</tr>
+</tbody>
+</table>
+<h2 id="appendix-d-permission-vs-role-cheat-sheet">Appendix D —
+Permission vs role cheat sheet</h2>
+<table>
+<colgroup>
+<col style="width: 52%" />
+<col style="width: 47%" />
+</colgroup>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Mechanism</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Receive <code>SMS_DELIVER</code></td>
+<td>Default SMS role + manifest receiver</td>
+</tr>
+<tr>
+<td>Write <code>content://sms</code></td>
+<td>Default SMS role (not <code>WRITE_SMS</code> permission)</td>
+</tr>
+<tr>
+<td>Send SMS</td>
+<td><code>SEND_SMS</code> runtime (+ role for writing sent)</td>
+</tr>
+<tr>
+<td>Read contacts for folder</td>
+<td><code>READ_CONTACTS</code> runtime</td>
+</tr>
+<tr>
+<td>Post notifications</td>
+<td><code>POST_NOTIFICATIONS</code> API 33+</td>
+</tr>
+<tr>
+<td>MMSC HTTP</td>
+<td><code>INTERNET</code> + network bind (PR 12+ only; absent from
+SMS-only APK)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="pr-notes-for-residual-dual-write-acceptance">PR notes for
+residual dual-write acceptance</h3>
+<table>
+<colgroup>
+<col style="width: 12%" />
+<col style="width: 87%" />
+</colgroup>
+<thead>
+<tr>
+<th>PR</th>
+<th>Extra acceptance criteria</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PR 3</td>
+<td>Schema includes <code>pending_provider_delete</code>,
+<code>needsProviderSync</code>,
+<code>notificationMutedUntilEpochMillis</code></td>
+</tr>
+<tr>
+<td>PR 5</td>
+<td>Ingest: provider fail still Rooms + notifies; file fallback path
+unit-tested; delete+failed provider delete does not reappear on fake
+observer tick</td>
+</tr>
+<tr>
+<td>PR 7</td>
+<td>Import/catch-up skips <code>pending_provider_delete</code> ids</td>
+</tr>
+<tr>
+<td>PR 12</td>
+<td>Adds <code>INTERNET</code> + privacy About when MMS code lands</td>
+</tr>
+<tr>
+<td>PR 13</td>
+<td>Declares <code>MmsForegroundService</code> +
+<code>FOREGROUND_SERVICE_DATA_SYNC</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<p><em>End of design document (rev 3).</em></p>

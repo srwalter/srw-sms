@@ -1,0 +1,110 @@
+package com.srwalter.sms.model
+
+enum class MessageType {
+    SMS,
+    MMS,
+}
+
+enum class Direction {
+    IN,
+    OUT,
+}
+
+enum class MessageStatus {
+    RECEIVED,
+    SENDING,
+    SENT,
+    FAILED,
+    DELIVERED,
+}
+
+enum class MatchTarget {
+    SENDER,
+    BODY,
+    BOTH,
+}
+
+data class SpamRule(
+    val id: Long = 0,
+    val name: String,
+    val pattern: String,
+    val target: MatchTarget,
+    val enabled: Boolean = true,
+    val orderIndex: Int = 0,
+    val caseInsensitive: Boolean = true,
+    val createdAt: Long = 0,
+)
+
+data class SpamMatch(
+    val ruleId: Long,
+    val ruleName: String,
+)
+
+data class Participant(
+    val address: String,
+    val contactId: Long? = null,
+    val displayName: String? = null,
+)
+
+data class Message(
+    val id: Long = 0,
+    val threadId: Long = 0,
+    val providerSmsId: Long? = null,
+    val providerMmsId: Long? = null,
+    val idempotencyKey: String,
+    val type: MessageType = MessageType.SMS,
+    val direction: Direction,
+    val senderAddress: String,
+    val body: String,
+    val subject: String? = null,
+    val timestamp: Long,
+    val subscriptionId: Int = -1,
+    val status: MessageStatus = MessageStatus.RECEIVED,
+    val read: Boolean = false,
+    val seen: Boolean = false,
+    val spamMatchedRuleId: Long? = null,
+    val isSpam: Boolean = false,
+    val needsProviderSync: Boolean = false,
+)
+
+data class ThreadSummary(
+    val id: Long,
+    val providerThreadId: Long? = null,
+    val normalizedAddressKey: String,
+    val participantCount: Int = 1,
+    val isGroup: Boolean = false,
+    val snippet: String = "",
+    val lastMessageTimestamp: Long = 0,
+    val lastInboundTimestamp: Long = 0,
+    val folder: Folder = Folder.INBOX,
+    val folderOverride: Folder? = null,
+    val unreadCount: Int = 0,
+    val notificationMutedUntilEpochMillis: Long? = null,
+    val displayName: String = "",
+)
+
+data class InboundMessageDraft(
+    val idempotencyKey: String,
+    val address: String,
+    val senderAddress: String,
+    val body: String,
+    val timestamp: Long,
+    val subscriptionId: Int,
+    val providerSmsId: Long? = null,
+    val providerThreadId: Long? = null,
+    val isSpam: Boolean = false,
+    val spamMatchedRuleId: Long? = null,
+    val needsProviderSync: Boolean = false,
+    val pduSha256: String? = null,
+)
+
+data class OutboundMessageDraft(
+    val idempotencyKey: String,
+    val address: String,
+    val body: String,
+    val timestamp: Long,
+    val subscriptionId: Int,
+    val providerSmsId: Long? = null,
+    val providerThreadId: Long? = null,
+    val status: MessageStatus = MessageStatus.SENDING,
+)
