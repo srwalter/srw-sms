@@ -301,7 +301,15 @@ fun ThreadDetailScreen(
                     Text(thread?.displayName?.ifBlank { thread?.normalizedAddressKey } ?: "Thread")
                 },
                 navigationIcon = {
-                    Button(onClick = onBack) { Text("Back") }
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("thread_back"),
+                    ) {
+                        Text(
+                            text = "\u2190", // ←
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                    }
                 },
                 actions = {
                     Button(onClick = { viewModel.notSpam(threadId) }) { Text("Not spam") }
