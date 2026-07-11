@@ -32,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.IconButton
@@ -144,8 +145,12 @@ fun FolderShell(
 ) {
     var folder by remember { mutableStateOf(Folder.INBOX) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var unreadOnly by remember { mutableStateOf(false) }
     var threadMenu by remember { mutableStateOf<ThreadSummary?>(null) }
     val threads by viewModel.threads(folder).collectAsState(initial = emptyList())
+    val visibleThreads = remember(threads, unreadOnly) {
+        if (unreadOnly) threads.filter { it.unreadCount > 0 } else threads
+    }
     val folderUnread by viewModel.folderUnreadCounts.collectAsState()
     val importProgress by viewModel.importProgress.collectAsState()
     val showImportDialog by viewModel.showImportDialog.collectAsState()
@@ -291,30 +296,47 @@ fun FolderShell(
             if (importProgress.isRunning) {
                 ImportProgressBanner(progress = importProgress)
             }
-            if (threads.isEmpty()) {
-            Column(
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "No conversations in ${folder.name.lowercase()}",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.testTag("empty_folder"),
+                FilterChip(
+                    selected = unreadOnly,
+                    onClick = { unreadOnly = !unreadOnly },
+                    label = { Text("Unread only") },
+                    modifier = Modifier.testTag("filter_unread_only"),
                 )
             }
-        } else {
-            LazyColumn(modifier = Modifier.weight(1f).testTag("thread_list")) {
-                items(threads, key = { it.id }) { t ->
-                    ThreadRow(
-                        thread = t,
-                        onClick = { onOpenThread(t.id) },
-                        onLongClick = { threadMenu = t },
+            if (visibleThreads.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = if (unreadOnly) {
+                            "No unread conversations in ${folder.name.lowercase()}"
+                        } else {
+                            "No conversations in ${folder.name.lowercase()}"
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.testTag("empty_folder"),
                     )
                 }
-            }
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f).testTag("thread_list")) {
+                    items(visibleThreads, key = { it.id }) { t ->
+                        ThreadRow(
+                            thread = t,
+                            onClick = { onOpenThread(t.id) },
+                            onLongClick = { threadMenu = t },
+                        )
+                    }
+                }
             }
         }
     }
