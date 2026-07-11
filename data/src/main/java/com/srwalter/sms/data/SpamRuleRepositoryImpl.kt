@@ -21,32 +21,32 @@ class SpamRuleRepositoryImpl(
         if (seeded) return
         seeded = true
         if (dao.allOrdered().isNotEmpty()) return
-        val now = System.currentTimeMillis()
-        // Ship disabled examples (PR10)
+val now = System.currentTimeMillis()
+        // Default spam patterns (marketing opt-out phrases common in SMS)
         listOf(
             SpamRule(
-                name = "Free money bait",
-                pattern = "free.?money",
+                name = "Stop to stop",
+                pattern = "stop to stop",
                 target = MatchTarget.BODY,
-                enabled = false,
+                enabled = true,
                 orderIndex = 0,
                 caseInsensitive = true,
                 createdAt = now,
             ),
             SpamRule(
-                name = "5–6 digit short codes",
-                pattern = "^[0-9]{5,6}$",
-                target = MatchTarget.SENDER,
-                enabled = false,
+                name = "Stop to end",
+                pattern = "stop to end",
+                target = MatchTarget.BODY,
+                enabled = true,
                 orderIndex = 1,
                 caseInsensitive = true,
                 createdAt = now,
             ),
             SpamRule(
-                name = "Lottery bait",
-                pattern = "you.?won|lottery",
+                name = "Stop2end",
+                pattern = "stop2end",
                 target = MatchTarget.BODY,
-                enabled = false,
+                enabled = true,
                 orderIndex = 2,
                 caseInsensitive = true,
                 createdAt = now,
