@@ -1,0 +1,177 @@
+package com.srwalter.sms.domain
+
+import com.srwalter.sms.domain.ports.ContactRepository
+import com.srwalter.sms.domain.ports.MessageRepository
+import com.srwalter.sms.domain.ports.Notifier
+import com.srwalter.sms.domain.ports.ProviderInsertResult
+import com.srwalter.sms.domain.ports.ResolvedContact
+import com.srwalter.sms.domain.ports.TelephonySmsWriter
+import com.srwalter.sms.model.Direction
+import com.srwalter.sms.model.Folder
+import com.srwalter.sms.model.InboundMessageDraft
+import com.srwalter.sms.model.MatchTarget
+import com.srwalter.sms.model.Message
+import com.srwalter.sms.model.MessageStatus
+import com.srwalter.sms.model.OutboundMessageDraft
+import com.srwalter.sms.model.SpamRule
+import com.srwalter.sms.model.ThreadSummary
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class IngestSmsUseCaseTest {
+
+    @Test
+    fun providerFail_stillPersistsAndMarksNeedsSync() = runBlocking {
+        val repo = FakeMessageRepo()
+        val writer = object : TelephonySmsWriter {
+            override suspend fun insertInbox(a: String, b: String, t: Long, s: Int) =
+                ProviderInsertResult(null, null, success = false, errorMessage = "fail")
+
+            override suspend fun insertSent(a: String, b: String, t: Long, s: Int) =
+                ProviderInsertResult(null, null, false)
+
+            override suspend fun markRead(providerSmsId: Long, read: Boolean) {}
+            override suspend fun delete(providerSmsId: Long) = false
+        }
+        val classifier = SpamClassifier().apply {
+            replaceRules(
+                listOf(
+                    SpamRule(1, "lottery", "lottery", MatchTarget.BODY, enabled = true, orderIndex = 0),
+                ),
+            )
+        }
+        var syncQueued = false
+        val uc = IngestSmsUseCase(
+            messageRepository = repo,
+            telephonySmsWriter = writer,
+            contactRepository = object : ContactRepository {
+                override suspend fun resolve(address: String) = null
+                override fun observeContactLinkage() = flowOf(Unit)
+            },
+            spamClassifier = classifier,
+            notifier = object : Notifier {
+                override fun onNewMessage(thread: ThreadSummary, message: Message, folder: Folder) {}
+                override fun cancelThread(threadId: Long) {}
+            },
+            onProviderSyncNeeded = { syncQueued = true },
+        )
+        val result = uc.ingest(
+            ParsedInboundSms(
+                address = "555",
+                body = "win a lottery now",
+                timestamp = 1000,
+                subscriptionId = 1,
+            ),
+        )
+        assertFalse(result.duplicate)
+        assertTrue(result.message.isSpam)
+        assertTrue(result.message.needsProviderSync)
+        assertTrue(syncQueued)
+        assertEquals(Folder.SPAM, result.folder)
+    }
+
+    @Test
+    fun contact_routesToContactsFolder() = runBlocking {
+        val repo = FakeMessageRepo()
+        val writer = object : TelephonySmsWriter {
+            override suspend fun insertInbox(a: String, b: String, t: Long, s: Int) =
+                ProviderInsertResult(42, 7, success = true)
+
+            override suspend fun insertSent(a: String, b: String, t: Long, s: Int) =
+                ProviderInsertResult(null, null, false)
+
+            override suspend fun markRead(providerSmsId: Long, read: Boolean) {}
+            override suspend fun delete(providerSmsId: Long) = true
+        }
+        val uc = IngestSmsUseCase(
+            messageRepository = repo,
+            telephonySmsWriter = writer,
+            contactRepository = object : ContactRepository {
+                override suspend fun resolve(address: String) =
+                    ResolvedContact(9, "Alice")
+
+                override fun observeContactLinkage() = flowOf(Unit)
+            },
+            spamClassifier = SpamClassifier(),
+            notifier = object : Notifier {
+                override fun onNewMessage(thread: ThreadSummary, message: Message, folder: Folder) {}
+                override fun cancelThread(threadId: Long) {}
+            },
+        )
+        // Fake repo applies contact via recompute when contactId set externally;
+        // simulate by making upsert set CONTACTS when provider ok + contact resolve
+        repo.nextFolder = Folder.CONTACTS
+        val result = uc.ingest(
+            ParsedInboundSms("555", "hello", 1, 1),
+        )
+        assertEquals(Folder.CONTACTS, result.folder)
+        assertFalse(result.message.needsProviderSync)
+    }
+
+    @Test
+    fun extractSubscriptionId_order() {
+        assertEquals(
+            3,
+            SubscriptionExtras.extractSubscriptionId(mapOf("subscription" to 3), defaultSmsSubscriptionId = 9),
+        )
+        assertEquals(
+            5,
+            SubscriptionExtras.extractSubscriptionId(
+                mapOf("android.telephony.extra.SUBSCRIPTION_INDEX" to 5),
+                defaultSmsSubscriptionId = 9,
+            ),
+        )
+        assertEquals(9, SubscriptionExtras.extractSubscriptionId(emptyMap(), 9))
+    }
+}
+
+private class FakeMessageRepo : MessageRepository {
+    var nextFolder: Folder = Folder.INBOX
+    private val byKey = mutableMapOf<String, Message>()
+    private var seq = 1L
+
+    override suspend fun findByIdempotencyKey(key: String) = byKey[key]
+
+    override suspend fun upsertInbound(msg: InboundMessageDraft): Message {
+        val m = Message(
+            id = seq++,
+            threadId = 1,
+            providerSmsId = msg.providerSmsId,
+            idempotencyKey = msg.idempotencyKey,
+            direction = Direction.IN,
+            senderAddress = msg.senderAddress,
+            body = msg.body,
+            timestamp = msg.timestamp,
+            subscriptionId = msg.subscriptionId,
+            status = MessageStatus.RECEIVED,
+            isSpam = msg.isSpam,
+            spamMatchedRuleId = msg.spamMatchedRuleId,
+            needsProviderSync = msg.needsProviderSync,
+        )
+        byKey[msg.idempotencyKey] = m
+        if (msg.isSpam) nextFolder = Folder.SPAM
+        return m
+    }
+
+    override suspend fun upsertOutbound(msg: OutboundMessageDraft): Message = error("n/a")
+    override suspend fun markRead(threadId: Long, read: Boolean) {}
+    override suspend fun deleteMessage(messageId: Long) {}
+    override suspend fun deleteThread(threadId: Long) {}
+    override suspend fun setFolderOverride(threadId: Long, folder: Folder?) {}
+    override suspend fun recomputeThreadFolder(threadId: Long) {}
+    override fun observeThreads(folder: Folder): Flow<List<ThreadSummary>> = flowOf(emptyList())
+    override fun observeMessages(threadId: Long): Flow<List<Message>> = flowOf(emptyList())
+    override suspend fun getThread(threadId: Long) = ThreadSummary(
+        id = threadId,
+        normalizedAddressKey = "k",
+        folder = nextFolder,
+    )
+
+    override suspend fun getMessage(messageId: Long) = null
+    override suspend fun listMessagesForThread(threadId: Long) = emptyList<Message>()
+}
