@@ -16,9 +16,10 @@ import androidx.room.RoomDatabase
         PendingReconcileEntity::class,
 NotificationRateStateEntity::class,
         NotificationFolderPrefsEntity::class,
+        MmsPendingEntity::class,
         AppMetaEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class SrwSmsDatabase : RoomDatabase() {
@@ -31,6 +32,7 @@ abstract class SrwSmsDatabase : RoomDatabase() {
     abstract fun pendingReconcileDao(): PendingReconcileDao
     abstract fun rateStateDao(): RateStateDao
     abstract fun notificationFolderPrefsDao(): NotificationFolderPrefsDao
+    abstract fun mmsPendingDao(): MmsPendingDao
     abstract fun appMetaDao(): AppMetaDao
 
     companion object {

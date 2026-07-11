@@ -11,6 +11,8 @@ import com.srwalter.sms.domain.MarkReadUseCase
 import com.srwalter.sms.domain.NotificationPolicyEngine
 import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.MessageRepository
+import com.srwalter.sms.domain.ports.MmsFeatureFlags
+import com.srwalter.sms.domain.ports.MmsPendingRepository
 import com.srwalter.sms.domain.ports.NotificationPrefsRepository
 import com.srwalter.sms.domain.ports.SaveRuleResult
 import com.srwalter.sms.domain.ports.SmsRoleController
@@ -19,6 +21,7 @@ import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.MatchTarget
 import com.srwalter.sms.model.Message
 import com.srwalter.sms.model.MessageStatus
+import com.srwalter.sms.model.MmsPending
 import com.srwalter.sms.model.OutboundMessageDraft
 import com.srwalter.sms.model.SpamRule
 import com.srwalter.sms.model.ThreadSummary
@@ -57,6 +60,8 @@ class MessagingViewModel @Inject constructor(
     private val spamReclassifyGateway: Provider<SpamReclassifyGateway>,
     private val notificationPrefsRepository: NotificationPrefsRepository,
     private val notificationPolicyEngine: NotificationPolicyEngine,
+    private val mmsFeatureFlags: MmsFeatureFlags,
+    private val mmsPendingRepository: MmsPendingRepository,
 ) : ViewModel() {
 
     val spamRules: StateFlow<List<SpamRule>> = spamRuleRepository.observeRules()
@@ -72,6 +77,15 @@ class MessagingViewModel @Inject constructor(
                 SharingStarted.WhileSubscribed(5_000),
                 NotificationPolicyEngine.defaultConfigs(),
             )
+
+    val mmsEnabled: StateFlow<Boolean> = mmsFeatureFlags.observeMmsEnabled()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val mmsPending: StateFlow<List<MmsPending>> = mmsPendingRepository.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val mmsPendingCount: StateFlow<Int> = mmsPendingRepository.observePendingCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     /** Unread inbound message totals per folder (for tab badges). */
     val folderUnreadCounts: StateFlow<Map<Folder, Int>> = combine(
@@ -320,6 +334,12 @@ class MessagingViewModel @Inject constructor(
         viewModelScope.launch {
             notificationPrefsRepository.saveFolder(config)
             notificationPolicyEngine.updateFolder(config)
+        }
+    }
+
+    fun setMmsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            mmsFeatureFlags.setMmsEnabled(enabled)
         }
     }
 }

@@ -211,6 +211,30 @@ interface RateStateDao {
 }
 
 @Dao
+interface MmsPendingDao {
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(row: MmsPendingEntity): Long
+
+    @Query("SELECT * FROM mms_pending WHERE transaction_id = :tx LIMIT 1")
+    suspend fun findByTransactionId(tx: String): MmsPendingEntity?
+
+    @Query("SELECT * FROM mms_pending WHERE content_location = :url LIMIT 1")
+    suspend fun findByContentLocation(url: String): MmsPendingEntity?
+
+    @Query("SELECT * FROM mms_pending ORDER BY received_at_epoch_ms DESC")
+    fun observeAll(): Flow<List<MmsPendingEntity>>
+
+    @Query("SELECT COUNT(*) FROM mms_pending WHERE status IN ('PENDING','WAITING_FOR_MOBILE_DATA','DOWNLOADING','DISABLED')")
+    fun observeActiveCount(): Flow<Int>
+
+    @Query("SELECT * FROM mms_pending WHERE status = :status ORDER BY received_at_epoch_ms DESC")
+    suspend fun listByStatus(status: String): List<MmsPendingEntity>
+
+    @Query("UPDATE mms_pending SET status = :status, status_detail = :detail WHERE id = :id")
+    suspend fun updateStatus(id: Long, status: String, detail: String?)
+}
+
+@Dao
 interface NotificationFolderPrefsDao {
     @Query("SELECT * FROM notification_folder_prefs")
     fun observeAll(): Flow<List<NotificationFolderPrefsEntity>>

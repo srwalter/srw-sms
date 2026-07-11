@@ -149,6 +149,29 @@ data class NotificationFolderPrefsEntity(
     val use_conversation_style: Boolean,
 )
 
+@Entity(
+    tableName = "mms_pending",
+    indices = [
+        Index(value = ["transaction_id"], unique = true),
+        Index(value = ["content_location"], unique = false),
+        Index(value = ["status"]),
+    ],
+)
+data class MmsPendingEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val transaction_id: String,
+    val content_location: String,
+    val from_address: String? = null,
+    val subject: String? = null,
+    val expiry_epoch_ms: Long? = null,
+    val size_bytes: Long? = null,
+    val subscription_id: Int = -1,
+    val status: String = "PENDING",
+    val status_detail: String? = null,
+    val received_at_epoch_ms: Long,
+    val raw_pdu_sha256: String? = null,
+)
+
 @Entity(tableName = "app_meta")
 data class AppMetaEntity(
     @PrimaryKey val key: String,

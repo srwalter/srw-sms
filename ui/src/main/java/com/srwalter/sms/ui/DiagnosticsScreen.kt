@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -69,9 +70,16 @@ fun DiagnosticsScreen(
                 modifier = Modifier.padding(top = 16.dp),
             )
             Text("Last import batch: ${snapshot.lastImportCount} messages")
-            Text(
-                text = "SMS production track — MMS behind flag (not enabled).",
+Text(
+                text = "Privacy: network access is used only to transfer MMS through your " +
+                    "mobile carrier when MMS is enabled. No analytics or message upload.",
+                style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 16.dp),
+            )
+            Text(
+                text = "MMS: notification ingest (PR12). Download/send arrives in later PRs.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 8.dp),
             )
         }
     }

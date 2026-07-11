@@ -2,15 +2,18 @@ package com.srwalter.sms.di
 
 import android.content.Context
 import com.srwalter.sms.data.ProviderWriteGates
+import com.srwalter.sms.MainActivity
+import com.srwalter.sms.domain.IngestMmsNotificationUseCase
 import com.srwalter.sms.domain.IngestSmsUseCase
+import com.srwalter.sms.domain.MarkReadUseCase
 import com.srwalter.sms.domain.NotificationPolicyEngine
 import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
-import com.srwalter.sms.domain.ports.Notifier
-import com.srwalter.sms.MainActivity
-import com.srwalter.sms.domain.MarkReadUseCase
+import com.srwalter.sms.domain.ports.MmsFeatureFlags
+import com.srwalter.sms.domain.ports.MmsPendingRepository
 import com.srwalter.sms.domain.ports.NotificationPrefsRepository
+import com.srwalter.sms.domain.ports.Notifier
 import com.srwalter.sms.domain.ports.RateLimitStore
 import com.srwalter.sms.domain.ports.SmsRoleController
 import com.srwalter.sms.domain.ports.SpamRuleRepository
@@ -131,4 +134,12 @@ object TelephonyModule {
         spamClassifier = spamClassifier,
         notifier = notifier,
     )
+
+    @Provides
+    @Singleton
+    fun provideIngestMmsNotificationUseCase(
+        pendingRepository: MmsPendingRepository,
+        featureFlags: MmsFeatureFlags,
+    ): IngestMmsNotificationUseCase =
+        IngestMmsNotificationUseCase(pendingRepository, featureFlags)
 }

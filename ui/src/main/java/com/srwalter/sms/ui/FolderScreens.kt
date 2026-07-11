@@ -96,6 +96,7 @@ fun SrwSmsAppNav(
 onSpamSettings = { nav.navigate("spam_rules") },
                 onDiagnostics = { nav.navigate("diagnostics") },
                 onNotificationSettings = { nav.navigate("notification_settings") },
+                onMms = { nav.navigate("mms") },
             )
         }
         composable(
@@ -132,8 +133,14 @@ composable("diagnostics") {
                 onBack = { nav.popBackStack() },
             )
         }
-        composable("notification_settings") {
+composable("notification_settings") {
             NotificationSettingsScreen(
+                viewModel = viewModel,
+                onBack = { nav.popBackStack() },
+            )
+        }
+        composable("mms") {
+            MmsPendingScreen(
                 viewModel = viewModel,
                 onBack = { nav.popBackStack() },
             )
@@ -150,6 +157,7 @@ fun FolderShell(
     onSpamSettings: () -> Unit,
     onDiagnostics: () -> Unit = {},
     onNotificationSettings: () -> Unit = {},
+    onMms: () -> Unit = {},
 ) {
     var folder by remember { mutableStateOf(Folder.INBOX) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -244,6 +252,14 @@ DropdownMenuItem(
                                 onNotificationSettings()
                             },
                             modifier = Modifier.testTag("menu_notifications"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text("MMS") },
+                            onClick = {
+                                menuExpanded = false
+                                onMms()
+                            },
+                            modifier = Modifier.testTag("menu_mms"),
                         )
                         DropdownMenuItem(
                             text = { Text("Spam rules") },

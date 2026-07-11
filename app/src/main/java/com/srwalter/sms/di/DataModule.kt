@@ -2,12 +2,16 @@ package com.srwalter.sms.di
 
 import android.content.Context
 import com.srwalter.sms.data.MessageRepositoryImpl
+import com.srwalter.sms.data.MmsFeatureFlagsImpl
+import com.srwalter.sms.data.MmsPendingRepositoryImpl
 import com.srwalter.sms.data.NotificationPrefsRepositoryImpl
 import com.srwalter.sms.data.ProviderWriteGates
 import com.srwalter.sms.data.RoomRateLimitStore
 import com.srwalter.sms.data.SpamRuleRepositoryImpl
 import com.srwalter.sms.data.db.SrwSmsDatabase
 import com.srwalter.sms.domain.ports.MessageRepository
+import com.srwalter.sms.domain.ports.MmsFeatureFlags
+import com.srwalter.sms.domain.ports.MmsPendingRepository
 import com.srwalter.sms.domain.ports.NotificationPrefsRepository
 import com.srwalter.sms.domain.ports.RateLimitStore
 import com.srwalter.sms.domain.ports.SpamRuleRepository
@@ -46,6 +50,16 @@ object DataModule {
     @Singleton
     fun provideNotificationPrefsRepository(db: SrwSmsDatabase): NotificationPrefsRepository =
         NotificationPrefsRepositoryImpl(db)
+
+    @Provides
+    @Singleton
+    fun provideMmsPendingRepository(db: SrwSmsDatabase): MmsPendingRepository =
+        MmsPendingRepositoryImpl(db)
+
+    @Provides
+    @Singleton
+    fun provideMmsFeatureFlags(db: SrwSmsDatabase): MmsFeatureFlags =
+        MmsFeatureFlagsImpl(db)
 
     @Provides
     @Singleton
