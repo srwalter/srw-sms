@@ -1,7 +1,5 @@
 package com.srwalter.sms
 
-import androidx.compose.ui.Modifier
-
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -12,15 +10,21 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.srwalter.sms.domain.GreetingUseCase
+import androidx.compose.ui.Modifier
+import com.srwalter.sms.data.ImportDeps
+import com.srwalter.sms.data.ImportDepsHolder
+import com.srwalter.sms.data.ProviderWriteGates
+import com.srwalter.sms.data.SmsImportHelper
+import com.srwalter.sms.data.db.SrwSmsDatabase
+import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.SmsRoleController
 import com.srwalter.sms.ui.DefaultSmsOnboarding
-import com.srwalter.sms.ui.HomeScreen
-import com.srwalter.sms.ui.NotDefaultBanner
+import com.srwalter.sms.ui.SrwSmsAppNav
 import com.srwalter.sms.ui.theme.SrwSmsTheme
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -28,14 +32,17 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
-    @Inject
-    lateinit var greetingUseCase: GreetingUseCase
-
-    @Inject
-    lateinit var smsRoleController: SmsRoleController
+    @Inject lateinit var smsRoleController: SmsRoleController
+    @Inject lateinit var messageRepository: MessageRepository
+    @Inject lateinit var db: SrwSmsDatabase
+    @Inject lateinit var gates: ProviderWriteGates
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ImportDepsHolder.deps = ImportDeps(
+            helper = SmsImportHelper(this, messageRepository, gates),
+            db = db,
+        )
         enableEdgeToEdge()
         setContent {
             SrwSmsTheme {
@@ -43,8 +50,10 @@ class MainActivity : ComponentActivity() {
                     isDefault = smsRoleController.isDefaultSms(),
                     requestRoleIntent = { smsRoleController.createRequestRoleIntent() as Intent? },
                     onRefreshDefault = { smsRoleController.isDefaultSms() },
-                    homeMessage = greetingUseCase.greeting(),
                     sendToAddress = intent?.data?.schemeSpecificPart,
+                    onBecameDefault = {
+                        com.srwalter.sms.data.SmsImportHelper.enqueue(this@MainActivity)
+                    },
                 )
             }
         }
@@ -61,38 +70,31 @@ private fun DefaultSmsGate(
     isDefault: Boolean,
     requestRoleIntent: () -> Intent?,
     onRefreshDefault: () -> Boolean,
-    homeMessage: String,
     sendToAddress: String?,
+    onBecameDefault: () -> Unit,
 ) {
     var defaultHeld by remember { mutableStateOf(isDefault) }
     val roleLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
-        defaultHeld = onRefreshDefault()
+        val now = onRefreshDefault()
+        defaultHeld = now
+        if (now) onBecameDefault()
+    }
+
+    LaunchedEffect(defaultHeld) {
+        if (defaultHeld) onBecameDefault()
     }
 
     if (!defaultHeld) {
         DefaultSmsOnboarding(
             onRequestDefault = {
-                val intent = requestRoleIntent()
-                if (intent != null) {
-                    roleLauncher.launch(intent)
-                }
+                requestRoleIntent()?.let { roleLauncher.launch(it) }
             },
         )
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!onRefreshDefault()) {
-                NotDefaultBanner(onRestore = {
-                    requestRoleIntent()?.let { roleLauncher.launch(it) }
-                })
-            }
-            val message = if (sendToAddress.isNullOrBlank()) {
-                homeMessage
-            } else {
-                "$homeMessage\nCompose: $sendToAddress"
-            }
-            HomeScreen(message = message)
+            SrwSmsAppNav(initialAddress = sendToAddress)
         }
     }
 }

@@ -1,0 +1,316 @@
+package com.srwalter.sms.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.srwalter.sms.model.Folder
+import com.srwalter.sms.model.Message
+import com.srwalter.sms.model.ThreadSummary
+
+@Composable
+fun SrwSmsAppNav(
+    initialAddress: String? = null,
+    modifier: Modifier = Modifier,
+    viewModel: MessagingViewModel = hiltViewModel(),
+) {
+    val nav = rememberNavController()
+    val start = if (initialAddress.isNullOrBlank()) "folders" else "compose?address={initialAddress}"
+    NavHost(navController = nav, startDestination = "folders", modifier = modifier) {
+        composable("folders") {
+            FolderShell(
+                viewModel = viewModel,
+                onOpenThread = { id -> nav.navigate("thread/$id") },
+                onCompose = { nav.navigate("compose") },
+                onSpamSettings = { nav.navigate("spam_rules") },
+            )
+        }
+        composable(
+            "thread/{threadId}",
+            arguments = listOf(navArgument("threadId") { type = NavType.LongType }),
+        ) { entry ->
+            val id = entry.arguments?.getLong("threadId") ?: return@composable
+            ThreadDetailScreen(
+                threadId = id,
+                viewModel = viewModel,
+                onBack = { nav.popBackStack() },
+            )
+        }
+        composable("compose") {
+            ComposeScreen(
+                initialAddress = initialAddress.orEmpty(),
+                viewModel = viewModel,
+                onSent = { threadId ->
+                    if (threadId != null) nav.navigate("thread/$threadId") {
+                        popUpTo("folders")
+                    } else nav.popBackStack()
+                },
+                onBack = { nav.popBackStack() },
+            )
+        }
+        composable("spam_rules") {
+            SpamRulesScreen(viewModel = viewModel, onBack = { nav.popBackStack() })
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FolderShell(
+    viewModel: MessagingViewModel,
+    onOpenThread: (Long) -> Unit,
+    onCompose: () -> Unit,
+    onSpamSettings: () -> Unit,
+) {
+    var folder by remember { mutableStateOf(Folder.INBOX) }
+    val threads by viewModel.threads(folder).collectAsState(initial = emptyList())
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("srw-sms") },
+                actions = {
+                    Button(onClick = onSpamSettings) { Text("Spam rules") }
+                },
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                listOf(Folder.INBOX, Folder.CONTACTS, Folder.SPAM).forEach { f ->
+                    NavigationBarItem(
+                        selected = folder == f,
+                        onClick = { folder = f },
+                        icon = { Text(f.name.take(1)) },
+                        label = { Text(f.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                        modifier = Modifier.testTag("tab_${f.name.lowercase()}"),
+                    )
+                }
+            }
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = onCompose, modifier = Modifier.testTag("fab_compose")) {
+                Text("+")
+            }
+        },
+    ) { padding ->
+        if (threads.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = "No conversations in ${folder.name.lowercase()}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.testTag("empty_folder"),
+                )
+            }
+        } else {
+            LazyColumn(modifier = Modifier.padding(padding).testTag("thread_list")) {
+                items(threads, key = { it.id }) { t ->
+                    ThreadRow(t, onClick = { onOpenThread(t.id) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ThreadRow(thread: ThreadSummary, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(16.dp)
+            .testTag("thread_${thread.id}"),
+    ) {
+        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = thread.displayName.ifBlank { thread.normalizedAddressKey },
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (thread.unreadCount > 0) {
+                Text("${thread.unreadCount}", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        Text(
+            text = thread.snippet,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ThreadDetailScreen(
+    threadId: Long,
+    viewModel: MessagingViewModel,
+    onBack: () -> Unit,
+) {
+    val messages by viewModel.messages(threadId).collectAsState(initial = emptyList())
+    val thread by viewModel.thread(threadId).collectAsState(initial = null)
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(thread?.displayName?.ifBlank { thread?.normalizedAddressKey } ?: "Thread")
+                },
+                navigationIcon = {
+                    Button(onClick = onBack) { Text("Back") }
+                },
+                actions = {
+                    Button(onClick = { viewModel.notSpam(threadId) }) { Text("Not spam") }
+                    Button(onClick = { viewModel.moveTo(threadId, Folder.SPAM) }) { Text("Spam") }
+                },
+            )
+        },
+    ) { padding ->
+        LazyColumn(modifier = Modifier.padding(padding).fillMaxSize()) {
+            items(messages, key = { it.id }) { m ->
+                MessageBubble(m)
+            }
+        }
+    }
+}
+
+@Composable
+fun MessageBubble(message: Message) {
+    Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+        Text(
+            text = if (message.direction.name == "OUT") "You" else message.senderAddress,
+            style = MaterialTheme.typography.labelSmall,
+        )
+        Text(text = message.body, style = MaterialTheme.typography.bodyLarge)
+        if (message.isSpam) {
+            Text("spam", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ComposeScreen(
+    initialAddress: String,
+    viewModel: MessagingViewModel,
+    onSent: (Long?) -> Unit,
+    onBack: () -> Unit,
+) {
+    var address by remember { mutableStateOf(initialAddress) }
+    var body by remember { mutableStateOf("") }
+    val segments = viewModel.segmentCount(body)
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("New message") },
+                navigationIcon = { Button(onClick = onBack) { Text("Back") } },
+            )
+        },
+    ) { padding ->
+        Column(modifier = Modifier.padding(padding).padding(16.dp)) {
+            TextField(
+                value = address,
+                onValueChange = { address = it },
+                label = { Text("To") },
+                modifier = Modifier.fillMaxWidth().testTag("compose_to"),
+            )
+            TextField(
+                value = body,
+                onValueChange = { body = it },
+                label = { Text("Message") },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("compose_body"),
+                minLines = 4,
+            )
+            if (segments > 1) {
+                Text(
+                    text = "$segments segments",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(top = 4.dp).testTag("segment_count"),
+                )
+            }
+            Button(
+                onClick = {
+                    viewModel.sendSms(address, body) { threadId -> onSent(threadId) }
+                },
+                modifier = Modifier.padding(top = 16.dp).testTag("compose_send"),
+                enabled = address.isNotBlank() && body.isNotBlank(),
+            ) {
+                Text("Send")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SpamRulesScreen(viewModel: MessagingViewModel, onBack: () -> Unit) {
+    val rules by viewModel.spamRules.collectAsState()
+    var name by remember { mutableStateOf("") }
+    var pattern by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Spam rules") },
+                navigationIcon = { Button(onClick = onBack) { Text("Back") } },
+            )
+        },
+    ) { padding ->
+        Column(modifier = Modifier.padding(padding).padding(16.dp)) {
+            TextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, modifier = Modifier.fillMaxWidth())
+            TextField(value = pattern, onValueChange = { pattern = it }, label = { Text("RE2 pattern") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Button(
+                onClick = {
+                    viewModel.addSpamRule(name, pattern) { err -> error = err }
+                    if (error == null) { name = ""; pattern = "" }
+                },
+                modifier = Modifier.padding(top = 8.dp),
+            ) { Text("Add rule") }
+            LazyColumn(modifier = Modifier.padding(top = 16.dp)) {
+                items(rules, key = { it.id }) { r ->
+                    Text("${r.orderIndex}. ${r.name}  /${r.pattern}/  enabled=${r.enabled}")
+                }
+            }
+        }
+    }
+}
