@@ -34,5 +34,6 @@ dependencies {
     ksp(libs.room.compiler)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.work.runtime.ktx)
     testImplementation(libs.junit)
 }
