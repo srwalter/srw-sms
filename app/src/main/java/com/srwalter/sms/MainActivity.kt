@@ -27,6 +27,10 @@ import com.srwalter.sms.ui.DefaultSmsOnboarding
 import com.srwalter.sms.ui.SrwSmsAppNav
 import com.srwalter.sms.ui.theme.SrwSmsTheme
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -38,12 +42,18 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var db: SrwSmsDatabase
     @Inject lateinit var gates: ProviderWriteGates
 
+    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ImportDepsHolder.deps = ImportDeps(
             helper = SmsImportHelper(this, messageRepository, contactRepository, gates),
             db = db,
         )
+        // One-shot repair: merge threads that differ only by phone number format
+        activityScope.launch {
+            runCatching { messageRepository.rekeyAndMergeDuplicateThreads() }
+        }
         enableEdgeToEdge()
         setContent {
             SrwSmsTheme {

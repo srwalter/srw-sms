@@ -188,4 +188,6 @@ private class FakeMessageRepo : MessageRepository {
 
     override suspend fun importHistoryBatch(rows: List<com.srwalter.sms.domain.ports.HistoryImportRow>): Int =
         rows.size
+
+    override suspend fun rekeyAndMergeDuplicateThreads(): Int = 0
 }

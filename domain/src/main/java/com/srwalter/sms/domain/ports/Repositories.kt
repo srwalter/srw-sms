@@ -51,6 +51,13 @@ interface MessageRepository {
      * to once per affected thread. Returns number of newly inserted messages.
      */
     suspend fun importHistoryBatch(rows: List<HistoryImportRow>): Int
+
+    /**
+     * Re-normalize thread address keys and merge threads that are the same contact
+     * under different number formats (e.g. `5022656502` vs `+15022656502`).
+     * @return number of threads removed by merging
+     */
+    suspend fun rekeyAndMergeDuplicateThreads(): Int
 }
 
 /**

@@ -31,6 +31,9 @@ interface ThreadDao {
     @Query("SELECT * FROM threads WHERE normalized_address_key IN (:keys)")
     suspend fun getByAddressKeys(keys: List<String>): List<ThreadEntity>
 
+    @Query("SELECT * FROM threads")
+    suspend fun getAll(): List<ThreadEntity>
+
     @Query("DELETE FROM threads WHERE id = :id")
     suspend fun delete(id: Long)
 }
@@ -95,6 +98,9 @@ interface MessageDao {
 
     @Query("SELECT * FROM messages WHERE needs_provider_sync = 1")
     suspend fun needingProviderSync(): List<MessageEntity>
+
+    @Query("UPDATE messages SET thread_id = :newThreadId WHERE thread_id = :oldThreadId")
+    suspend fun reassignThread(oldThreadId: Long, newThreadId: Long)
 }
 
 @Dao

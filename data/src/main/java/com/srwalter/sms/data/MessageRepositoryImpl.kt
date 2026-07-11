@@ -181,6 +181,60 @@ class MessageRepositoryImpl(
         updateParticipantContact(threadId, address, contactId, displayName, photoUri)
     }
 
+    override suspend fun rekeyAndMergeDuplicateThreads(): Int {
+        return db.withTransaction {
+            val all = threads.getAll()
+            if (all.isEmpty()) return@withTransaction 0
+
+            fun canonicalKey(thread: ThreadEntity): String {
+                val parts = thread.normalized_address_key.split('\u001F').filter { it.isNotEmpty() }
+                return if (parts.isEmpty()) {
+                    PhoneNormalize.normalize(thread.normalized_address_key)
+                } else {
+                    PhoneNormalize.normalizedAddressKey(parts)
+                }
+            }
+
+            val groups = all.groupBy { canonicalKey(it) }
+            var removed = 0
+
+            for ((canonical, group) in groups) {
+                if (canonical.isEmpty()) continue
+                val primary = group.maxBy { it.last_message_timestamp }
+                for (dup in group) {
+                    if (dup.id == primary.id) continue
+                    messages.reassignThread(dup.id, primary.id)
+                    val parts = participants.forThread(dup.id)
+                    for (p in parts) {
+                        participants.upsert(
+                            p.copy(
+                                thread_id = primary.id,
+                                address = PhoneNormalize.normalize(p.address),
+                            ),
+                        )
+                    }
+                    participants.clearThread(dup.id)
+                    threads.delete(dup.id)
+                    removed++
+                }
+                // Refresh primary after merges
+                val fresh = threads.getById(primary.id) ?: continue
+                val primaryParts = participants.forThread(fresh.id)
+                for (p in primaryParts) {
+                    val n = PhoneNormalize.normalize(p.address)
+                    if (n != p.address) {
+                        participants.upsert(p.copy(address = n))
+                    }
+                }
+                if (fresh.normalized_address_key != canonical) {
+                    threads.update(fresh.copy(normalized_address_key = canonical))
+                }
+                recomputeThreadFolder(primary.id)
+            }
+            removed
+        }
+    }
+
     override suspend fun importHistoryBatch(rows: List<HistoryImportRow>): Int {
         if (rows.isEmpty()) return 0
         return db.withTransaction {

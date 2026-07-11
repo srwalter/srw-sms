@@ -151,6 +151,12 @@ class SmsImportHelper(
             // Contact titles: once per unique address among imported set
             applyContactsForImportedAddresses(addressKeysTouched, contactCache)
 
+            // Collapse threads that differ only by phone format (502… vs +1502…)
+            val merged = messageRepository.rekeyAndMergeDuplicateThreads()
+            if (merged > 0) {
+                Log.i(TAG, "merged $merged duplicate threads after import")
+            }
+
             db.appMetaDao().put(
                 com.srwalter.sms.data.db.AppMetaEntity(META_IMPORT_PROMPT_DONE, "1"),
             )
