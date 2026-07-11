@@ -2,6 +2,7 @@ package com.srwalter.sms.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.srwalter.sms.common.ImportDefaults
 import com.srwalter.sms.common.ImportProgress
 import com.srwalter.sms.common.ImportProgressStore
 import com.srwalter.sms.domain.Idempotency
@@ -18,8 +19,10 @@ import com.srwalter.sms.model.SpamRule
 import com.srwalter.sms.model.ThreadSummary
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -42,6 +45,7 @@ class MessagingViewModel @Inject constructor(
     private val spamRuleRepository: SpamRuleRepository,
     private val spamClassifier: SpamClassifier,
     private val smsSendGateway: Provider<SmsSendGateway>,
+    private val historyImportGateway: Provider<HistoryImportGateway>,
 ) : ViewModel() {
 
     val spamRules: StateFlow<List<SpamRule>> = spamRuleRepository.observeRules()
@@ -49,6 +53,50 @@ class MessagingViewModel @Inject constructor(
 
     val importProgress: StateFlow<ImportProgress> = ImportProgressStore.progress
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ImportProgress())
+
+    private val _showImportDialog = MutableStateFlow(false)
+    val showImportDialog: StateFlow<Boolean> = _showImportDialog.asStateFlow()
+
+    private val _selectedImportLimit = MutableStateFlow<Int?>(ImportDefaults.DEFAULT_MESSAGE_LIMIT)
+    val selectedImportLimit: StateFlow<Int?> = _selectedImportLimit.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val done = historyImportGateway.get().isImportPromptDone()
+            if (!done) {
+                _showImportDialog.value = true
+            }
+        }
+    }
+
+    fun openImportDialog() {
+        _selectedImportLimit.value = ImportDefaults.DEFAULT_MESSAGE_LIMIT
+        _showImportDialog.value = true
+    }
+
+    fun dismissImportDialog() {
+        _showImportDialog.value = false
+    }
+
+    fun selectImportLimit(limit: Int?) {
+        _selectedImportLimit.value = limit
+    }
+
+    fun confirmImport() {
+        val limit = _selectedImportLimit.value
+        _showImportDialog.value = false
+        viewModelScope.launch {
+            historyImportGateway.get().markImportPromptDone()
+            historyImportGateway.get().startImport(limit)
+        }
+    }
+
+    fun skipImport() {
+        _showImportDialog.value = false
+        viewModelScope.launch {
+            historyImportGateway.get().markImportPromptDone()
+        }
+    }
 
     fun threads(folder: Folder): Flow<List<ThreadSummary>> =
         messageRepository.observeThreads(folder)

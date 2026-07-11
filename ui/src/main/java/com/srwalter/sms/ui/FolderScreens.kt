@@ -10,6 +10,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
+import com.srwalter.sms.common.ImportDefaults
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -99,11 +103,24 @@ fun FolderShell(
     var folder by remember { mutableStateOf(Folder.INBOX) }
     val threads by viewModel.threads(folder).collectAsState(initial = emptyList())
     val importProgress by viewModel.importProgress.collectAsState()
+    val showImportDialog by viewModel.showImportDialog.collectAsState()
+    val selectedLimit by viewModel.selectedImportLimit.collectAsState()
+    if (showImportDialog) {
+        ImportHistoryDialog(
+            selectedLimit = selectedLimit,
+            onSelect = viewModel::selectImportLimit,
+            onConfirm = viewModel::confirmImport,
+            onSkip = viewModel::skipImport,
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("srw-sms") },
                 actions = {
+                    Button(onClick = viewModel::openImportDialog, modifier = Modifier.testTag("import_history")) {
+                        Text("Import")
+                    }
                     Button(onClick = onSpamSettings) { Text("Spam rules") }
                 },
             )
@@ -371,3 +388,54 @@ fun ImportProgressBanner(
     }
 }
 
+@Composable
+fun ImportHistoryDialog(
+    selectedLimit: Int?,
+    onSelect: (Int?) -> Unit,
+    onConfirm: () -> Unit,
+    onSkip: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onSkip,
+        title = { Text("Import past messages?") },
+        text = {
+            Column {
+                Text(
+                    text = "Choose how many recent messages to import from the system SMS store. " +
+                        "Default is ${ImportDefaults.DEFAULT_MESSAGE_LIMIT}. Live messages still work if you skip.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                ImportDefaults.MESSAGE_LIMIT_PRESETS.forEach { limit ->
+                    val selected = selectedLimit == limit
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(limit) }
+                            .padding(vertical = 4.dp)
+                            .testTag("import_limit_" + (limit?.toString() ?: "all")),
+                    ) {
+                        RadioButton(selected = selected, onClick = { onSelect(limit) })
+                        Text(
+                            text = ImportDefaults.label(limit) +
+                                if (limit == ImportDefaults.DEFAULT_MESSAGE_LIMIT) " (recommended)" else "",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm, modifier = Modifier.testTag("import_confirm")) {
+                Text("Import")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onSkip, modifier = Modifier.testTag("import_skip")) {
+                Text("Skip for now")
+            }
+        },
+    )
+}

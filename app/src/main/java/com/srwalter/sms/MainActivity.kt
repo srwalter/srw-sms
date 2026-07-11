@@ -10,7 +10,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,9 +52,6 @@ class MainActivity : ComponentActivity() {
                     requestRoleIntent = { smsRoleController.createRequestRoleIntent() as Intent? },
                     onRefreshDefault = { smsRoleController.isDefaultSms() },
                     sendToAddress = intent?.data?.schemeSpecificPart,
-                    onBecameDefault = {
-                        com.srwalter.sms.data.SmsImportHelper.enqueue(this@MainActivity)
-                    },
                 )
             }
         }
@@ -73,19 +69,12 @@ private fun DefaultSmsGate(
     requestRoleIntent: () -> Intent?,
     onRefreshDefault: () -> Boolean,
     sendToAddress: String?,
-    onBecameDefault: () -> Unit,
 ) {
     var defaultHeld by remember { mutableStateOf(isDefault) }
     val roleLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
-        val now = onRefreshDefault()
-        defaultHeld = now
-        if (now) onBecameDefault()
-    }
-
-    LaunchedEffect(defaultHeld) {
-        if (defaultHeld) onBecameDefault()
+        defaultHeld = onRefreshDefault()
     }
 
     if (!defaultHeld) {

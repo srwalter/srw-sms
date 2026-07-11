@@ -4,10 +4,12 @@ import android.content.Context
 import android.provider.Telephony
 import android.util.Log
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.srwalter.sms.common.ImportDefaults
 import com.srwalter.sms.common.ImportProgressStore
 import com.srwalter.sms.domain.Idempotency
 import com.srwalter.sms.domain.ports.ContactRepository
@@ -20,6 +22,7 @@ import com.srwalter.sms.model.OutboundMessageDraft
 
 /**
  * Single-flight SMS history import from system provider.
+ * Imports the most recent [maxMessages] (or all if null), newest first.
  * Resolves contacts so conversation titles use display names when available.
  */
 class SmsImportHelper(
@@ -27,22 +30,33 @@ class SmsImportHelper(
     private val messageRepository: MessageRepository,
     private val contactRepository: ContactRepository,
     private val gates: ProviderWriteGates,
-    private val appMetaKey: String = "sms_import_watermark",
 ) {
-    suspend fun importOnce(db: com.srwalter.sms.data.db.SrwSmsDatabase): Int {
-        // Simple single-flight via app_meta lock
-        val lock = db.appMetaDao().get("sms_import_running")
+    /**
+     * @param maxMessages cap on rows to consider (newest first); null = no cap.
+     */
+    suspend fun importOnce(
+        db: com.srwalter.sms.data.db.SrwSmsDatabase,
+        maxMessages: Int? = ImportDefaults.DEFAULT_MESSAGE_LIMIT,
+    ): Int {
+        val lock = db.appMetaDao().get(META_IMPORT_RUNNING)
         if (lock == "1") {
             Log.i(TAG, "import already running")
             return 0
         }
-        db.appMetaDao().put(com.srwalter.sms.data.db.AppMetaEntity("sms_import_running", "1"))
+        db.appMetaDao().put(com.srwalter.sms.data.db.AppMetaEntity(META_IMPORT_RUNNING, "1"))
         var count = 0
         var processed = 0
-        // Cache lookups: many messages share the same address
         val contactCache = mutableMapOf<String, ResolvedContact?>()
         try {
-            val watermark = db.appMetaDao().get(appMetaKey)?.toLongOrNull() ?: 0L
+            val sortOrder = buildString {
+                append(Telephony.Sms.DATE)
+                append(" DESC")
+                if (maxMessages != null && maxMessages > 0) {
+                    // Common Android provider convention for LIMIT
+                    append(" LIMIT ")
+                    append(maxMessages)
+                }
+            }
             val cursor = context.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
                 arrayOf(
@@ -55,9 +69,9 @@ class SmsImportHelper(
                     Telephony.Sms.SUBSCRIPTION_ID,
                     Telephony.Sms.READ,
                 ),
-                "${Telephony.Sms.DATE} > ?",
-                arrayOf(watermark.toString()),
-                "${Telephony.Sms.DATE} ASC",
+                null,
+                null,
+                sortOrder,
             )
             if (cursor == null) {
                 ImportProgressStore.finish(0)
@@ -67,7 +81,6 @@ class SmsImportHelper(
             val total = cursor.count.coerceAtLeast(0)
             ImportProgressStore.start(total = total)
 
-            var maxDate = watermark
             cursor.use {
                 while (it.moveToNext()) {
                     processed++
@@ -82,7 +95,6 @@ class SmsImportHelper(
                     val type = it.getInt(4)
                     val threadId = it.getLong(5)
                     val subId = it.getInt(6)
-                    maxDate = maxOf(maxDate, date)
                     if (type != Telephony.Sms.MESSAGE_TYPE_INBOX &&
                         type != Telephony.Sms.MESSAGE_TYPE_SENT
                     ) {
@@ -137,21 +149,27 @@ class SmsImportHelper(
                 }
             }
             db.appMetaDao().put(
-                com.srwalter.sms.data.db.AppMetaEntity(appMetaKey, maxDate.toString()),
+                com.srwalter.sms.data.db.AppMetaEntity(META_IMPORT_PROMPT_DONE, "1"),
             )
-            Log.i(TAG, "imported $count messages watermark=$maxDate")
+            Log.i(TAG, "imported $count messages (limit=$maxMessages)")
         } catch (t: Throwable) {
             Log.e(TAG, "import failed", t)
             throw t
         } finally {
-            db.appMetaDao().put(com.srwalter.sms.data.db.AppMetaEntity("sms_import_running", "0"))
+            db.appMetaDao().put(com.srwalter.sms.data.db.AppMetaEntity(META_IMPORT_RUNNING, "0"))
             ImportProgressStore.finish(imported = count)
         }
         return count
     }
 
+    suspend fun isImportPromptDone(db: com.srwalter.sms.data.db.SrwSmsDatabase): Boolean =
+        db.appMetaDao().get(META_IMPORT_PROMPT_DONE) == "1"
+
+    suspend fun markImportPromptDone(db: com.srwalter.sms.data.db.SrwSmsDatabase) {
+        db.appMetaDao().put(com.srwalter.sms.data.db.AppMetaEntity(META_IMPORT_PROMPT_DONE, "1"))
+    }
+
     private fun maybePublishProgress(processed: Int, imported: Int, total: Int) {
-        // Throttle UI updates: every row for small sets, every 10 for large
         if (total <= 50 || processed % 10 == 0 || processed >= total) {
             ImportProgressStore.update(processed = processed, imported = imported, total = total)
         }
@@ -184,9 +202,20 @@ class SmsImportHelper(
     companion object {
         private const val TAG = "SmsImport"
         const val UNIQUE_WORK = "sms_history_import"
+        const val KEY_MAX_MESSAGES = "max_messages"
+        /** Work input: use -1 for unlimited. */
+        const val UNLIMITED = -1
+        const val META_IMPORT_RUNNING = "sms_import_running"
+        const val META_IMPORT_PROMPT_DONE = "sms_import_prompt_done"
 
-        fun enqueue(context: Context) {
-            val req = OneTimeWorkRequestBuilder<SmsImportWorker>().build()
+        fun enqueue(context: Context, maxMessages: Int? = ImportDefaults.DEFAULT_MESSAGE_LIMIT) {
+            val limit = maxMessages ?: UNLIMITED
+            val data = Data.Builder()
+                .putInt(KEY_MAX_MESSAGES, limit)
+                .build()
+            val req = OneTimeWorkRequestBuilder<SmsImportWorker>()
+                .setInputData(data)
+                .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 UNIQUE_WORK,
                 ExistingWorkPolicy.KEEP,
@@ -196,17 +225,16 @@ class SmsImportHelper(
     }
 }
 
-/**
- * Minimal Worker without Hilt WorkerFactory — uses application-held graph via EntryPoint-like static.
- */
 class SmsImportWorker(
     appContext: Context,
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val deps = ImportDepsHolder.deps ?: return Result.retry()
+        val raw = inputData.getInt(SmsImportHelper.KEY_MAX_MESSAGES, ImportDefaults.DEFAULT_MESSAGE_LIMIT)
+        val maxMessages = if (raw == SmsImportHelper.UNLIMITED) null else raw
         return try {
-            deps.helper.importOnce(deps.db)
+            deps.helper.importOnce(deps.db, maxMessages = maxMessages)
             Result.success()
         } catch (t: Throwable) {
             Log.e("SmsImportWorker", "failed", t)
