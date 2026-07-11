@@ -22,6 +22,7 @@ import com.srwalter.sms.model.MatchTarget
 import com.srwalter.sms.model.Message
 import com.srwalter.sms.model.MessageStatus
 import com.srwalter.sms.model.MmsPending
+import com.srwalter.sms.model.MmsPendingStatus
 import com.srwalter.sms.model.OutboundMessageDraft
 import com.srwalter.sms.model.SpamRule
 import com.srwalter.sms.model.ThreadSummary
@@ -62,6 +63,7 @@ class MessagingViewModel @Inject constructor(
     private val notificationPolicyEngine: NotificationPolicyEngine,
     private val mmsFeatureFlags: MmsFeatureFlags,
     private val mmsPendingRepository: MmsPendingRepository,
+    private val mmsDownloadGateway: Provider<MmsDownloadGateway>,
 ) : ViewModel() {
 
     val spamRules: StateFlow<List<SpamRule>> = spamRuleRepository.observeRules()
@@ -340,6 +342,28 @@ class MessagingViewModel @Inject constructor(
     fun setMmsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             mmsFeatureFlags.setMmsEnabled(enabled)
+            if (enabled) {
+                promoteDisabledMmsAndScheduleDownloads()
+            }
+        }
+    }
+
+    /** Manual retrieve for a pending notification (uses force so feature-flag gating is skipped when enabled UI is shown). */
+    fun requestMmsDownload(pendingId: Long) {
+        mmsDownloadGateway.get().enqueueDownload(pendingId, force = true)
+    }
+
+    private suspend fun promoteDisabledMmsAndScheduleDownloads() {
+        mmsPendingRepository.listByStatus(MmsPendingStatus.DISABLED).forEach { item ->
+            mmsPendingRepository.updateStatus(item.id, MmsPendingStatus.PENDING, detail = null)
+        }
+        val ids = buildList {
+            addAll(mmsPendingRepository.listByStatus(MmsPendingStatus.PENDING).map { it.id })
+            addAll(mmsPendingRepository.listByStatus(MmsPendingStatus.WAITING_FOR_MOBILE_DATA).map { it.id })
+            addAll(mmsPendingRepository.listByStatus(MmsPendingStatus.FAILED).map { it.id })
+        }.distinct()
+        if (ids.isNotEmpty()) {
+            mmsDownloadGateway.get().enqueueDownloads(ids)
         }
     }
 }

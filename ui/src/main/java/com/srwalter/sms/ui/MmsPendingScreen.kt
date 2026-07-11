@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -23,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.srwalter.sms.model.MmsPending
+import com.srwalter.sms.model.MmsPendingStatus
 import java.text.DateFormat
 import java.util.Date
 
@@ -69,7 +71,7 @@ fun MmsPendingScreen(
                     Text("Enable MMS retrieve", style = MaterialTheme.typography.titleMedium)
                     Text(
                         text = if (enabled) {
-                            "Notifications are stored; download arrives in a later release (PR13)."
+                            "Incoming MMS is downloaded over mobile data when available."
                         } else {
                             "Incoming MMS notifications are stored as disabled until you enable this."
                         },
@@ -80,6 +82,17 @@ fun MmsPendingScreen(
                     checked = enabled,
                     onCheckedChange = viewModel::setMmsEnabled,
                     modifier = Modifier.testTag("mms_enabled_switch"),
+                )
+            }
+            if (pending.any { it.status == MmsPendingStatus.WAITING_FOR_MOBILE_DATA }) {
+                Text(
+                    text = "Some messages need mobile data (Wi‑Fi alone is often not enough for MMS). " +
+                        "Turn on cellular data and tap Download.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier
+                        .padding(top = 12.dp)
+                        .testTag("mms_mobile_data_cta"),
                 )
             }
             Text(
@@ -96,7 +109,11 @@ fun MmsPendingScreen(
             } else {
                 LazyColumn(modifier = Modifier.testTag("mms_pending_list")) {
                     items(pending, key = { it.id }) { item ->
-                        MmsPendingRow(item)
+                        MmsPendingRow(
+                            item = item,
+                            mmsEnabled = enabled,
+                            onDownload = { viewModel.requestMmsDownload(item.id) },
+                        )
                     }
                 }
             }
@@ -105,9 +122,19 @@ fun MmsPendingScreen(
 }
 
 @Composable
-private fun MmsPendingRow(item: MmsPending) {
+private fun MmsPendingRow(
+    item: MmsPending,
+    mmsEnabled: Boolean,
+    onDownload: () -> Unit,
+) {
     val whenText = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
         .format(Date(item.receivedAtEpochMs))
+    val canDownload = mmsEnabled && item.status in setOf(
+        MmsPendingStatus.PENDING,
+        MmsPendingStatus.WAITING_FOR_MOBILE_DATA,
+        MmsPendingStatus.FAILED,
+        MmsPendingStatus.DISABLED,
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -122,10 +149,17 @@ private fun MmsPendingRow(item: MmsPending) {
             Text(it, style = MaterialTheme.typography.bodyMedium)
         }
         Text(
-            text = item.status.name + (item.statusDetail?.let { " — $it" } ?: ""),
+            text = statusLabel(item),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
         )
+        if (item.status == MmsPendingStatus.DOWNLOADED && !item.localPath.isNullOrBlank()) {
+            Text(
+                text = "Saved locally (attachments UI in a later release)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(
             text = whenText,
             style = MaterialTheme.typography.labelSmall,
@@ -136,5 +170,35 @@ private fun MmsPendingRow(item: MmsPending) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (canDownload) {
+            OutlinedButton(
+                onClick = onDownload,
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .testTag("mms_download_${item.id}"),
+            ) {
+                Text(if (item.status == MmsPendingStatus.FAILED) "Retry download" else "Download")
+            }
+        } else if (item.status == MmsPendingStatus.DOWNLOADING) {
+            Text(
+                text = "Downloading…",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
     }
+}
+
+private fun statusLabel(item: MmsPending): String {
+    val base = when (item.status) {
+        MmsPendingStatus.PENDING -> "Pending download"
+        MmsPendingStatus.WAITING_FOR_MOBILE_DATA -> "Waiting for mobile data"
+        MmsPendingStatus.DOWNLOADING -> "Downloading"
+        MmsPendingStatus.DOWNLOADED -> "Downloaded"
+        MmsPendingStatus.FAILED -> "Failed"
+        MmsPendingStatus.DISABLED -> "Disabled (enable MMS above)"
+    }
+    val detail = item.statusDetail?.takeIf { it.isNotBlank() }
+    val attempts = if (item.attemptCount > 0) " · attempts ${item.attemptCount}" else ""
+    return listOfNotNull(base, detail).joinToString(" — ") + attempts
 }

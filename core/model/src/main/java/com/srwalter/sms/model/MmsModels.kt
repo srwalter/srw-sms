@@ -28,4 +28,7 @@ data class MmsPending(
     val statusDetail: String? = null,
     val receivedAtEpochMs: Long,
     val rawPduSha256: String? = null,
+    /** App-private path to raw RetrieveConf PDU when DOWNLOADED. */
+    val localPath: String? = null,
+    val attemptCount: Int = 0,
 )

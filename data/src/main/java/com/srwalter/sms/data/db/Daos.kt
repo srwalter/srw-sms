@@ -230,8 +230,26 @@ interface MmsPendingDao {
     @Query("SELECT * FROM mms_pending WHERE status = :status ORDER BY received_at_epoch_ms DESC")
     suspend fun listByStatus(status: String): List<MmsPendingEntity>
 
-    @Query("UPDATE mms_pending SET status = :status, status_detail = :detail WHERE id = :id")
+@Query("UPDATE mms_pending SET status = :status, status_detail = :detail WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String, detail: String?)
+
+    @Query(
+        "UPDATE mms_pending SET status = :status, status_detail = :detail, " +
+            "local_path = :localPath, attempt_count = :attempts WHERE id = :id",
+    )
+    suspend fun updateDownloadResult(
+        id: Long,
+        status: String,
+        detail: String?,
+        localPath: String?,
+        attempts: Int,
+    )
+
+    @Query("SELECT * FROM mms_pending WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): MmsPendingEntity?
+
+    @Query("UPDATE mms_pending SET attempt_count = attempt_count + 1 WHERE id = :id")
+    suspend fun incrementAttempts(id: Long)
 }
 
 @Dao

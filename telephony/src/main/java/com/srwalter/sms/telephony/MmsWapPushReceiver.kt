@@ -8,6 +8,7 @@ import android.telephony.SubscriptionManager
 import android.util.Log
 import com.srwalter.sms.domain.IngestMmsNotificationUseCase
 import com.srwalter.sms.domain.SubscriptionExtras
+import com.srwalter.sms.telephony.mms.MmsDownloadWorker
 import com.srwalter.sms.telephony.mms.MmsNotificationParser
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +31,7 @@ class MmsWapPushReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION) return
         val pendingResult = goAsync()
+        val appContext = context.applicationContext
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
             try {
@@ -48,7 +50,11 @@ class MmsWapPushReceiver : BroadcastReceiver() {
                         "id=${result.pendingId} schedule=${result.scheduleDownload} " +
                         "url=${parsed.contentLocation.take(80)}",
                 )
-                // PR13: if result.scheduleDownload → enqueue MmsDownloadWorker
+                if (result.scheduleDownload) {
+                    result.pendingId?.let { id ->
+                        MmsDownloadWorker.enqueue(appContext, id, force = false)
+                    }
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "MMS WAP_PUSH ingest failed", t)
             } finally {

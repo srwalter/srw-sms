@@ -5,7 +5,9 @@ import com.srwalter.sms.data.ImportDepsHolder
 import com.srwalter.sms.data.SmsImportHelper
 import com.srwalter.sms.data.SpamReclassifyWorker
 import com.srwalter.sms.data.db.SrwSmsDatabase
+import com.srwalter.sms.telephony.mms.MmsDownloadWorker
 import com.srwalter.sms.ui.HistoryImportGateway
+import com.srwalter.sms.ui.MmsDownloadGateway
 import com.srwalter.sms.ui.SpamReclassifyGateway
 import dagger.Module
 import dagger.Provides
@@ -51,6 +53,20 @@ object ImportModule {
     ): SpamReclassifyGateway = object : SpamReclassifyGateway {
         override fun enqueueReclassify() {
             SpamReclassifyWorker.enqueue(context)
+        }
+    }
+
+    @Provides
+    @Singleton
+    fun provideMmsDownloadGateway(
+        @ApplicationContext context: Context,
+    ): MmsDownloadGateway = object : MmsDownloadGateway {
+        override fun enqueueDownload(pendingId: Long, force: Boolean) {
+            MmsDownloadWorker.enqueue(context, pendingId, force = force)
+        }
+
+        override fun enqueueDownloads(pendingIds: List<Long>) {
+            MmsDownloadWorker.enqueueAllPending(context, pendingIds)
         }
     }
 }

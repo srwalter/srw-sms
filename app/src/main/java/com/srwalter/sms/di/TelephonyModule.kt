@@ -3,6 +3,7 @@ package com.srwalter.sms.di
 import android.content.Context
 import com.srwalter.sms.data.ProviderWriteGates
 import com.srwalter.sms.MainActivity
+import com.srwalter.sms.domain.DownloadMmsUseCase
 import com.srwalter.sms.domain.IngestMmsNotificationUseCase
 import com.srwalter.sms.domain.IngestSmsUseCase
 import com.srwalter.sms.domain.MarkReadUseCase
@@ -12,6 +13,7 @@ import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.MmsFeatureFlags
 import com.srwalter.sms.domain.ports.MmsPendingRepository
+import com.srwalter.sms.domain.ports.MmsTransport
 import com.srwalter.sms.domain.ports.NotificationPrefsRepository
 import com.srwalter.sms.domain.ports.Notifier
 import com.srwalter.sms.domain.ports.RateLimitStore
@@ -23,6 +25,7 @@ import com.srwalter.sms.telephony.SmsRoleControllerImpl
 import com.srwalter.sms.telephony.SmsSender
 import com.srwalter.sms.telephony.SystemNotifier
 import com.srwalter.sms.telephony.TelephonySmsWriterImpl
+import com.srwalter.sms.telephony.mms.MmsTransportImpl
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -142,4 +145,18 @@ object TelephonyModule {
         featureFlags: MmsFeatureFlags,
     ): IngestMmsNotificationUseCase =
         IngestMmsNotificationUseCase(pendingRepository, featureFlags)
+
+    @Provides
+    @Singleton
+    fun provideMmsTransport(@ApplicationContext context: Context): MmsTransport =
+        MmsTransportImpl(context)
+
+    @Provides
+    @Singleton
+    fun provideDownloadMmsUseCase(
+        pendingRepository: MmsPendingRepository,
+        transport: MmsTransport,
+        featureFlags: MmsFeatureFlags,
+    ): DownloadMmsUseCase =
+        DownloadMmsUseCase(pendingRepository, transport, featureFlags)
 }

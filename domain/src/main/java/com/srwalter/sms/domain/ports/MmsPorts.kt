@@ -18,6 +18,18 @@ interface MmsPendingRepository {
     suspend fun updateStatus(id: Long, status: MmsPendingStatus, detail: String? = null)
 
     suspend fun listByStatus(status: MmsPendingStatus): List<MmsPending>
+
+    suspend fun getById(id: Long): MmsPending?
+
+    suspend fun markDownloading(id: Long)
+
+    suspend fun markDownloadResult(
+        id: Long,
+        status: MmsPendingStatus,
+        detail: String?,
+        localPath: String?,
+        attempts: Int,
+    )
 }
 
 interface MmsFeatureFlags {
@@ -37,3 +49,23 @@ data class ParsedMmsNotification(
     val sizeBytes: Long?,
     val rawPduSha256: String,
 )
+
+data class MmsApnInfo(
+    val mmsc: String?,
+    val proxyHost: String?,
+    val proxyPort: Int?,
+    val user: String?,
+    val password: String?,
+    val apnName: String?,
+)
+
+sealed class MmsDownloadResult {
+    data class Ok(val bytes: ByteArray, val localPath: String) : MmsDownloadResult()
+    data class WaitingForMobileData(val detail: String) : MmsDownloadResult()
+    data class NeedsUserConfirm(val detail: String) : MmsDownloadResult()
+    data class Failed(val detail: String, val retryable: Boolean) : MmsDownloadResult()
+}
+
+interface MmsTransport {
+    suspend fun download(pending: MmsPending): MmsDownloadResult
+}

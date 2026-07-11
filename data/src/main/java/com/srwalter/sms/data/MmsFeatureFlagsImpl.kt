@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -27,7 +28,12 @@ class MmsFeatureFlagsImpl(
         }
     }
 
-    override fun isMmsEnabled(): Boolean = enabledFlow.value
+    override fun isMmsEnabled(): Boolean {
+        if (!loaded) {
+            runBlocking { ensureLoaded() }
+        }
+        return enabledFlow.value
+    }
 
     override suspend fun setMmsEnabled(enabled: Boolean) {
         ensureLoaded()

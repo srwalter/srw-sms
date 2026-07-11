@@ -170,6 +170,8 @@ data class MmsPendingEntity(
     val status_detail: String? = null,
     val received_at_epoch_ms: Long,
     val raw_pdu_sha256: String? = null,
+    val local_path: String? = null,
+    val attempt_count: Int = 0,
 )
 
 @Entity(tableName = "app_meta")

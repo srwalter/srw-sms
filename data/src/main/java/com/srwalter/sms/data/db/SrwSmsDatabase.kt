@@ -19,7 +19,7 @@ NotificationRateStateEntity::class,
         MmsPendingEntity::class,
         AppMetaEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class SrwSmsDatabase : RoomDatabase() {

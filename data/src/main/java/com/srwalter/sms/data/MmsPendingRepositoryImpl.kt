@@ -35,6 +35,24 @@ class MmsPendingRepositoryImpl(
     override suspend fun listByStatus(status: MmsPendingStatus): List<MmsPending> =
         dao.listByStatus(status.name).map { it.toModel() }
 
+    override suspend fun getById(id: Long): MmsPending? =
+        dao.getById(id)?.toModel()
+
+    override suspend fun markDownloading(id: Long) {
+        dao.incrementAttempts(id)
+        dao.updateStatus(id, MmsPendingStatus.DOWNLOADING.name, null)
+    }
+
+    override suspend fun markDownloadResult(
+        id: Long,
+        status: MmsPendingStatus,
+        detail: String?,
+        localPath: String?,
+        attempts: Int,
+    ) {
+        dao.updateDownloadResult(id, status.name, detail, localPath, attempts)
+    }
+
     private fun MmsPending.toEntity() = MmsPendingEntity(
         id = id,
         transaction_id = transactionId,
@@ -48,6 +66,8 @@ class MmsPendingRepositoryImpl(
         status_detail = statusDetail,
         received_at_epoch_ms = receivedAtEpochMs,
         raw_pdu_sha256 = rawPduSha256,
+        local_path = localPath,
+        attempt_count = attemptCount,
     )
 
     private fun MmsPendingEntity.toModel() = MmsPending(
@@ -63,5 +83,7 @@ class MmsPendingRepositoryImpl(
         statusDetail = status_detail,
         receivedAtEpochMs = received_at_epoch_ms,
         rawPduSha256 = raw_pdu_sha256,
+        localPath = local_path,
+        attemptCount = attempt_count,
     )
 }
