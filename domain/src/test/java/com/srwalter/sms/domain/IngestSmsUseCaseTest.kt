@@ -172,6 +172,8 @@ private class FakeMessageRepo : MessageRepository {
         folder = nextFolder,
     )
 
+    override suspend fun getThreadByAddressKey(normalizedAddressKey: String) = null
+
     override suspend fun getMessage(messageId: Long) = null
     override suspend fun listMessagesForThread(threadId: Long) = emptyList<Message>()
     override suspend fun linkContact(
@@ -183,4 +185,7 @@ private class FakeMessageRepo : MessageRepository {
     ) {
         if (contactId != null) nextFolder = Folder.CONTACTS
     }
+
+    override suspend fun importHistoryBatch(rows: List<com.srwalter.sms.domain.ports.HistoryImportRow>): Int =
+        rows.size
 }

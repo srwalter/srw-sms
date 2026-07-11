@@ -31,6 +31,8 @@ interface MessageRepository {
 
     suspend fun getThread(threadId: Long): ThreadSummary?
 
+    suspend fun getThreadByAddressKey(normalizedAddressKey: String): ThreadSummary?
+
     suspend fun getMessage(messageId: Long): Message?
 
     suspend fun listMessagesForThread(threadId: Long): List<Message>
@@ -42,7 +44,29 @@ interface MessageRepository {
         displayName: String?,
         photoUri: String? = null,
     )
+
+    /**
+     * High-throughput history import: insert many SMS rows in one or few DB transactions.
+     * Skips rows already present (by provider id / idempotency key). Defers folder recompute
+     * to once per affected thread. Returns number of newly inserted messages.
+     */
+    suspend fun importHistoryBatch(rows: List<HistoryImportRow>): Int
 }
+
+/**
+ * One provider SMS row for bulk import (no live dual-write).
+ */
+data class HistoryImportRow(
+    val providerSmsId: Long,
+    val address: String,
+    val body: String,
+    val timestamp: Long,
+    val isInbound: Boolean,
+    val providerThreadId: Long?,
+    val subscriptionId: Int,
+    val read: Boolean,
+    val idempotencyKey: String,
+)
 
 interface SpamRuleRepository {
     fun observeRules(): Flow<List<SpamRule>>

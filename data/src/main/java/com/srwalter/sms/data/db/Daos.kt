@@ -28,6 +28,9 @@ interface ThreadDao {
     @Update
     suspend fun update(thread: ThreadEntity)
 
+    @Query("SELECT * FROM threads WHERE normalized_address_key IN (:keys)")
+    suspend fun getByAddressKeys(keys: List<String>): List<ThreadEntity>
+
     @Query("DELETE FROM threads WHERE id = :id")
     suspend fun delete(id: Long)
 }
@@ -63,6 +66,20 @@ interface MessageDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(message: MessageEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(message: MessageEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(messages: List<MessageEntity>): List<Long>
+
+    @Query(
+        "SELECT provider_sms_id FROM messages WHERE provider_sms_id IS NOT NULL AND provider_sms_id IN (:ids)",
+    )
+    suspend fun existingProviderSmsIds(ids: List<Long>): List<Long>
+
+    @Query("SELECT idempotency_key FROM messages WHERE idempotency_key IN (:keys)")
+    suspend fun existingIdempotencyKeys(keys: List<String>): List<String>
 
     @Update
     suspend fun update(message: MessageEntity)

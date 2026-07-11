@@ -1,11 +1,13 @@
 package com.srwalter.sms.data
 
+import androidx.room.withTransaction
 import com.srwalter.sms.common.PhoneNormalize
 import com.srwalter.sms.data.db.MessageEntity
 import com.srwalter.sms.data.db.SrwSmsDatabase
 import com.srwalter.sms.data.db.ThreadEntity
 import com.srwalter.sms.data.db.ThreadParticipantEntity
 import com.srwalter.sms.domain.FolderRouter
+import com.srwalter.sms.domain.ports.HistoryImportRow
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.model.Direction
 import com.srwalter.sms.model.Folder
@@ -160,6 +162,9 @@ class MessageRepositoryImpl(
     override suspend fun getThread(threadId: Long): ThreadSummary? =
         threads.getById(threadId)?.toModel()
 
+    override suspend fun getThreadByAddressKey(normalizedAddressKey: String): ThreadSummary? =
+        threads.getByAddressKey(normalizedAddressKey)?.toModel()
+
     override suspend fun getMessage(messageId: Long): Message? =
         messages.getById(messageId)?.toModel()
 
@@ -174,6 +179,129 @@ class MessageRepositoryImpl(
         photoUri: String?,
     ) {
         updateParticipantContact(threadId, address, contactId, displayName, photoUri)
+    }
+
+    override suspend fun importHistoryBatch(rows: List<HistoryImportRow>): Int {
+        if (rows.isEmpty()) return 0
+        return db.withTransaction {
+            // 1) Bulk skip already-imported provider ids / keys (chunk SQLite IN limits)
+            val existingProvider = HashSet<Long>()
+            val existingKeys = HashSet<String>()
+            rows.map { it.providerSmsId }.chunked(SQLITE_MAX_VARS).forEach { chunk ->
+                existingProvider.addAll(messages.existingProviderSmsIds(chunk))
+            }
+            rows.map { it.idempotencyKey }.chunked(SQLITE_MAX_VARS).forEach { chunk ->
+                existingKeys.addAll(messages.existingIdempotencyKeys(chunk))
+            }
+
+            val toInsert = rows.filter {
+                it.providerSmsId !in existingProvider && it.idempotencyKey !in existingKeys
+            }
+            if (toInsert.isEmpty()) return@withTransaction 0
+
+            // 2) Preload threads for all address keys in this batch
+            val byAddressKey = LinkedHashMap<String, MutableList<HistoryImportRow>>()
+            for (row in toInsert) {
+                val key = PhoneNormalize.normalizedAddressKey(listOf(row.address))
+                byAddressKey.getOrPut(key) { mutableListOf() }.add(row)
+            }
+            val threadByKey = HashMap<String, ThreadEntity>()
+            byAddressKey.keys.chunked(SQLITE_MAX_VARS).forEach { chunk ->
+                threads.getByAddressKeys(chunk).forEach { threadByKey[it.normalized_address_key] = it }
+            }
+
+            // 3) Ensure threads + accumulate metadata (process newest-first so snippet stays correct)
+            val messageEntities = ArrayList<MessageEntity>(toInsert.size)
+            val touchedThreadIds = LinkedHashSet<Long>()
+
+            for ((addressKey, group) in byAddressKey) {
+                // group may be any order; compute aggregates
+                val newest = group.maxBy { it.timestamp }
+                val unreadInBatch = group.count { it.isInbound && !it.read }
+                val lastInboundTs = group.filter { it.isInbound }.maxOfOrNull { it.timestamp } ?: 0L
+
+                var thread = threadByKey[addressKey]
+                if (thread == null) {
+                    val id = threads.insert(
+                        ThreadEntity(
+                            provider_thread_id = newest.providerThreadId,
+                            normalized_address_key = addressKey,
+                            participant_count = 1,
+                            is_group = false,
+                            snippet = newest.body.take(120),
+                            last_message_timestamp = newest.timestamp,
+                            last_inbound_timestamp = lastInboundTs,
+                            folder = Folder.INBOX.name,
+                            unread_count = unreadInBatch,
+                            display_name = newest.address,
+                        ),
+                    )
+                    participants.upsert(
+                        ThreadParticipantEntity(
+                            thread_id = id,
+                            address = PhoneNormalize.normalize(newest.address),
+                        ),
+                    )
+                    thread = threads.getById(id)!!
+                    threadByKey[addressKey] = thread
+                } else {
+                    threads.update(
+                        thread.copy(
+                            provider_thread_id = newest.providerThreadId ?: thread.provider_thread_id,
+                            snippet = if (newest.timestamp >= thread.last_message_timestamp) {
+                                newest.body.take(120)
+                            } else {
+                                thread.snippet
+                            },
+                            last_message_timestamp = maxOf(thread.last_message_timestamp, newest.timestamp),
+                            last_inbound_timestamp = maxOf(thread.last_inbound_timestamp, lastInboundTs),
+                            unread_count = thread.unread_count + unreadInBatch,
+                        ),
+                    )
+                    thread = threads.getById(thread.id)!!
+                    threadByKey[addressKey] = thread
+                }
+
+                val threadId = thread.id
+                touchedThreadIds.add(threadId)
+
+                for (row in group) {
+                    messageEntities.add(
+                        MessageEntity(
+                            thread_id = threadId,
+                            provider_sms_id = row.providerSmsId,
+                            idempotency_key = row.idempotencyKey,
+                            type = "SMS",
+                            direction = if (row.isInbound) Direction.IN.name else Direction.OUT.name,
+                            sender_address = if (row.isInbound) row.address else row.address,
+                            body = row.body,
+                            timestamp = row.timestamp,
+                            subscription_id = row.subscriptionId,
+                            status = if (row.isInbound) {
+                                MessageStatus.RECEIVED.name
+                            } else {
+                                MessageStatus.SENT.name
+                            },
+                            read = row.read || !row.isInbound,
+                            is_spam = false,
+                            needs_provider_sync = false,
+                        ),
+                    )
+                }
+            }
+
+            // 4) Bulk insert messages (IGNORE duplicates)
+            messageEntities.chunked(BATCH_INSERT_SIZE).forEach { chunk ->
+                messages.insertAllIgnore(chunk)
+            }
+
+            // 5) One folder recompute per affected thread (not per message)
+            for (threadId in touchedThreadIds) {
+                recomputeThreadFolder(threadId)
+            }
+
+            toInsert.size
+        }
     }
 
     private suspend fun ensureThread(
@@ -239,6 +367,7 @@ class MessageRepositoryImpl(
         contactId: Long?,
         displayName: String?,
         photoUri: String? = null,
+        recomputeFolder: Boolean = true,
     ) {
         participants.upsert(
             ThreadParticipantEntity(
@@ -253,6 +382,13 @@ class MessageRepositoryImpl(
         if (displayName != null) {
             threads.update(t.copy(display_name = displayName))
         }
-        recomputeThreadFolder(threadId)
+        if (recomputeFolder) {
+            recomputeThreadFolder(threadId)
+        }
+    }
+
+    companion object {
+        private const val SQLITE_MAX_VARS = 500
+        private const val BATCH_INSERT_SIZE = 200
     }
 }

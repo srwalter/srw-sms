@@ -11,19 +11,21 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.srwalter.sms.common.ImportDefaults
 import com.srwalter.sms.common.ImportProgressStore
+import com.srwalter.sms.common.PhoneNormalize
 import com.srwalter.sms.domain.Idempotency
 import com.srwalter.sms.domain.ports.ContactRepository
+import com.srwalter.sms.domain.ports.HistoryImportRow
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.ResolvedContact
-import com.srwalter.sms.model.InboundMessageDraft
-import com.srwalter.sms.model.Message
-import com.srwalter.sms.model.MessageStatus
-import com.srwalter.sms.model.OutboundMessageDraft
 
 /**
  * Single-flight SMS history import from system provider.
- * Imports the most recent [maxMessages] (or all if null), newest first.
- * Resolves contacts so conversation titles use display names when available.
+ *
+ * Pipeline:
+ * 1. Query provider (newest first, optional LIMIT)
+ * 2. Buffer rows into memory in chunks
+ * 3. [MessageRepository.importHistoryBatch] — one Room transaction per chunk
+ * 4. Contact resolve once per unique address, then link (one recompute per thread)
  */
 class SmsImportHelper(
     private val context: Context,
@@ -31,9 +33,6 @@ class SmsImportHelper(
     private val contactRepository: ContactRepository,
     private val gates: ProviderWriteGates,
 ) {
-    /**
-     * @param maxMessages cap on rows to consider (newest first); null = no cap.
-     */
     suspend fun importOnce(
         db: com.srwalter.sms.data.db.SrwSmsDatabase,
         maxMessages: Int? = ImportDefaults.DEFAULT_MESSAGE_LIMIT,
@@ -44,19 +43,23 @@ class SmsImportHelper(
             return 0
         }
         db.appMetaDao().put(com.srwalter.sms.data.db.AppMetaEntity(META_IMPORT_RUNNING, "1"))
-        var count = 0
+        var imported = 0
         var processed = 0
-        val contactCache = mutableMapOf<String, ResolvedContact?>()
         try {
             val sortOrder = buildString {
                 append(Telephony.Sms.DATE)
                 append(" DESC")
                 if (maxMessages != null && maxMessages > 0) {
-                    // Common Android provider convention for LIMIT
                     append(" LIMIT ")
                     append(maxMessages)
                 }
             }
+            // Filter to inbox+sent in the query so we don't burn progress on drafts/outbox.
+            val selection = "${Telephony.Sms.TYPE} IN (?, ?)"
+            val selectionArgs = arrayOf(
+                Telephony.Sms.MESSAGE_TYPE_INBOX.toString(),
+                Telephony.Sms.MESSAGE_TYPE_SENT.toString(),
+            )
             val cursor = context.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
                 arrayOf(
@@ -69,8 +72,8 @@ class SmsImportHelper(
                     Telephony.Sms.SUBSCRIPTION_ID,
                     Telephony.Sms.READ,
                 ),
-                null,
-                null,
+                selection,
+                selectionArgs,
                 sortOrder,
             )
             if (cursor == null) {
@@ -81,12 +84,29 @@ class SmsImportHelper(
             val total = cursor.count.coerceAtLeast(0)
             ImportProgressStore.start(total = total)
 
+            val pendingDeletes = db.pendingDeleteDao().all().map { it.provider_id }.toHashSet()
+            val contactCache = mutableMapOf<String, ResolvedContact?>()
+            // addressKey -> room thread id after batch (filled as we import)
+            val addressKeysTouched = LinkedHashSet<String>()
+            val chunk = ArrayList<HistoryImportRow>(CHUNK_SIZE)
+
+            suspend fun flushChunk() {
+                if (chunk.isEmpty()) return
+                val n = messageRepository.importHistoryBatch(chunk)
+                imported += n
+                for (row in chunk) {
+                    addressKeysTouched.add(PhoneNormalize.normalizedAddressKey(listOf(row.address)))
+                }
+                chunk.clear()
+                ImportProgressStore.update(processed = processed, imported = imported, total = total)
+            }
+
             cursor.use {
                 while (it.moveToNext()) {
                     processed++
                     val providerId = it.getLong(0)
-                    if (gates.shouldSkipProviderId(providerId)) {
-                        maybePublishProgress(processed, count, total)
+                    if (providerId in pendingDeletes || gates.shouldSkipProviderId(providerId)) {
+                        maybePublishProgress(processed, imported, total)
                         continue
                     }
                     val address = it.getString(1).orEmpty()
@@ -95,12 +115,8 @@ class SmsImportHelper(
                     val type = it.getInt(4)
                     val threadId = it.getLong(5)
                     val subId = it.getInt(6)
-                    if (type != Telephony.Sms.MESSAGE_TYPE_INBOX &&
-                        type != Telephony.Sms.MESSAGE_TYPE_SENT
-                    ) {
-                        maybePublishProgress(processed, count, total)
-                        continue
-                    }
+                    val read = it.getInt(7) != 0
+                    val isInbound = type == Telephony.Sms.MESSAGE_TYPE_INBOX
                     val key = Idempotency.smsKey(
                         subscriptionId = subId,
                         originatingAddress = address,
@@ -110,56 +126,74 @@ class SmsImportHelper(
                         pduBlobSha256OrEmpty = "import:$providerId",
                         format = "import",
                     )
-                    if (messageRepository.findByIdempotencyKey(key) != null) {
-                        maybePublishProgress(processed, count, total)
-                        continue
-                    }
-                    val message: Message = if (type == Telephony.Sms.MESSAGE_TYPE_INBOX) {
-                        messageRepository.upsertInbound(
-                            InboundMessageDraft(
-                                idempotencyKey = key,
-                                address = address,
-                                senderAddress = address,
-                                body = body,
-                                timestamp = date,
-                                subscriptionId = subId,
-                                providerSmsId = providerId,
-                                providerThreadId = threadId,
-                                isSpam = false,
-                                needsProviderSync = false,
-                            ),
-                        )
+                    chunk.add(
+                        HistoryImportRow(
+                            providerSmsId = providerId,
+                            address = address,
+                            body = body,
+                            timestamp = date,
+                            isInbound = isInbound,
+                            providerThreadId = threadId,
+                            subscriptionId = subId,
+                            read = read,
+                            idempotencyKey = key,
+                        ),
+                    )
+                    if (chunk.size >= CHUNK_SIZE) {
+                        flushChunk()
                     } else {
-                        messageRepository.upsertOutbound(
-                            OutboundMessageDraft(
-                                idempotencyKey = key,
-                                address = address,
-                                body = body,
-                                timestamp = date,
-                                subscriptionId = subId,
-                                providerSmsId = providerId,
-                                providerThreadId = threadId,
-                                status = MessageStatus.SENT,
-                            ),
-                        )
+                        maybePublishProgress(processed, imported, total)
                     }
-                    applyContactTitle(address, message.threadId, contactCache)
-                    count++
-                    maybePublishProgress(processed, count, total)
                 }
             }
+            flushChunk()
+
+            // Contact titles: once per unique address among imported set
+            applyContactsForImportedAddresses(addressKeysTouched, contactCache)
+
             db.appMetaDao().put(
                 com.srwalter.sms.data.db.AppMetaEntity(META_IMPORT_PROMPT_DONE, "1"),
             )
-            Log.i(TAG, "imported $count messages (limit=$maxMessages)")
+            Log.i(TAG, "imported $imported messages (limit=$maxMessages, scanned=$processed)")
         } catch (t: Throwable) {
             Log.e(TAG, "import failed", t)
             throw t
         } finally {
             db.appMetaDao().put(com.srwalter.sms.data.db.AppMetaEntity(META_IMPORT_RUNNING, "0"))
-            ImportProgressStore.finish(imported = count)
+            ImportProgressStore.finish(imported = imported)
         }
-        return count
+        return imported
+    }
+
+    private suspend fun applyContactsForImportedAddresses(
+        addressKeys: Set<String>,
+        contactCache: MutableMap<String, ResolvedContact?>,
+    ) {
+        // We only have address keys here; resolve using raw addresses from threads via repo.
+        // Prefer resolving by scanning thread display/address from keys when possible.
+        // Keys may be single normalized numbers — use as lookup address.
+        for (key in addressKeys) {
+            // normalizedAddressKey for 1:1 is a single normalized address
+            val address = key.substringBefore('\u001F')
+            if (address.isBlank()) continue
+            val contact = contactCache.getOrPut(address) {
+                try {
+                    contactRepository.resolve(address)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "contact resolve failed for $address", t)
+                    null
+                }
+            } ?: continue
+            val title = contact.displayName?.takeIf { it.isNotBlank() } ?: continue
+            val thread = messageRepository.getThreadByAddressKey(key) ?: continue
+            messageRepository.linkContact(
+                threadId = thread.id,
+                address = address,
+                contactId = contact.contactId,
+                displayName = title,
+                photoUri = contact.photoUri,
+            )
+        }
     }
 
     suspend fun isImportPromptDone(db: com.srwalter.sms.data.db.SrwSmsDatabase): Boolean =
@@ -170,40 +204,16 @@ class SmsImportHelper(
     }
 
     private fun maybePublishProgress(processed: Int, imported: Int, total: Int) {
-        if (total <= 50 || processed % 10 == 0 || processed >= total) {
+        if (total <= 50 || processed % 25 == 0 || processed >= total) {
             ImportProgressStore.update(processed = processed, imported = imported, total = total)
         }
     }
 
-    private suspend fun applyContactTitle(
-        address: String,
-        roomThreadId: Long,
-        cache: MutableMap<String, ResolvedContact?>,
-    ) {
-        if (address.isBlank()) return
-        val contact = cache.getOrPut(address) {
-            try {
-                contactRepository.resolve(address)
-            } catch (t: Throwable) {
-                Log.w(TAG, "contact resolve failed for $address", t)
-                null
-            }
-        } ?: return
-        val title = contact.displayName?.takeIf { it.isNotBlank() } ?: return
-        messageRepository.linkContact(
-            threadId = roomThreadId,
-            address = address,
-            contactId = contact.contactId,
-            displayName = title,
-            photoUri = contact.photoUri,
-        )
-    }
-
     companion object {
         private const val TAG = "SmsImport"
+        private const val CHUNK_SIZE = 100
         const val UNIQUE_WORK = "sms_history_import"
         const val KEY_MAX_MESSAGES = "max_messages"
-        /** Work input: use -1 for unlimited. */
         const val UNLIMITED = -1
         const val META_IMPORT_RUNNING = "sms_import_running"
         const val META_IMPORT_PROMPT_DONE = "sms_import_prompt_done"
