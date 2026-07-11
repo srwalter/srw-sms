@@ -6,9 +6,11 @@ import com.srwalter.sms.common.ImportDefaults
 import com.srwalter.sms.common.ImportProgress
 import com.srwalter.sms.common.ImportProgressStore
 import com.srwalter.sms.domain.Idempotency
+import com.srwalter.sms.domain.MarkReadUseCase
 import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.SaveRuleResult
+import com.srwalter.sms.domain.ports.SmsRoleController
 import com.srwalter.sms.domain.ports.SpamRuleRepository
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.MatchTarget
@@ -29,14 +31,14 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Provider
 
-/**
- * UI view model depends only on domain ports.
- * SmsSender is provided via optional callback interface to avoid ui → telephony edge.
- */
 interface SmsSendGateway {
     fun segmentCount(body: String, subscriptionId: Int = -1): Int
     suspend fun sendText(address: String, body: String, subscriptionId: Int, messageId: Long): Result<Int>
     suspend fun insertSentProvider(address: String, body: String, timestamp: Long, subscriptionId: Int): Pair<Long?, Long?>
+}
+
+interface SpamReclassifyGateway {
+    fun enqueueReclassify()
 }
 
 @HiltViewModel
@@ -46,6 +48,9 @@ class MessagingViewModel @Inject constructor(
     private val spamClassifier: SpamClassifier,
     private val smsSendGateway: Provider<SmsSendGateway>,
     private val historyImportGateway: Provider<HistoryImportGateway>,
+    private val markReadUseCase: MarkReadUseCase,
+    private val smsRoleController: SmsRoleController,
+    private val spamReclassifyGateway: Provider<SpamReclassifyGateway>,
 ) : ViewModel() {
 
     val spamRules: StateFlow<List<SpamRule>> = spamRuleRepository.observeRules()
@@ -59,6 +64,9 @@ class MessagingViewModel @Inject constructor(
 
     private val _selectedImportLimit = MutableStateFlow<Int?>(ImportDefaults.DEFAULT_MESSAGE_LIMIT)
     val selectedImportLimit: StateFlow<Int?> = _selectedImportLimit.asStateFlow()
+
+    private val _spamTestResult = MutableStateFlow<String?>(null)
+    val spamTestResult: StateFlow<String?> = _spamTestResult.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -111,6 +119,12 @@ class MessagingViewModel @Inject constructor(
         }
     }
 
+    fun openThread(threadId: Long) {
+        viewModelScope.launch {
+            markReadUseCase.markThreadRead(threadId)
+        }
+    }
+
     fun segmentCount(body: String): Int =
         if (body.isEmpty()) 1 else smsSendGateway.get().segmentCount(body)
 
@@ -135,11 +149,8 @@ class MessagingViewModel @Inject constructor(
                 status = MessageStatus.SENDING,
             )
             val msg = messageRepository.upsertOutbound(draft)
-            val provider = smsSendGateway.get().insertSentProvider(address.trim(), body, ts, -1)
-            val send = smsSendGateway.get().sendText(address.trim(), body, -1, msg.id)
-            if (send.isFailure) {
-                // leave as SENDING/FAILED — status update minimal for skeleton
-            }
+            smsSendGateway.get().insertSentProvider(address.trim(), body, ts, -1)
+            smsSendGateway.get().sendText(address.trim(), body, -1, msg.id)
             onDone(msg.threadId)
         }
     }
@@ -147,7 +158,6 @@ class MessagingViewModel @Inject constructor(
     fun notSpam(threadId: Long) {
         viewModelScope.launch {
             val t = messageRepository.getThread(threadId) ?: return@launch
-            // sticky override to contacts/inbox without full participant load: prefer CONTACTS if display known
             val folder = if (t.displayName.isNotBlank() && t.displayName != t.normalizedAddressKey) {
                 Folder.CONTACTS
             } else {
@@ -179,10 +189,45 @@ class MessagingViewModel @Inject constructor(
             when (result) {
                 is SaveRuleResult.Ok -> {
                     spamClassifier.replaceRules(spamRuleRepository.getEnabledRulesOrdered())
+                    spamReclassifyGateway.get().enqueueReclassify()
                     onError(null)
                 }
                 is SaveRuleResult.Error -> onError(result.message)
             }
         }
     }
+
+    fun toggleSpamRule(rule: SpamRule) {
+        viewModelScope.launch {
+            spamRuleRepository.save(rule.copy(enabled = !rule.enabled))
+            spamClassifier.replaceRules(spamRuleRepository.getEnabledRulesOrdered())
+            spamReclassifyGateway.get().enqueueReclassify()
+        }
+    }
+
+    fun deleteSpamRule(ruleId: Long) {
+        viewModelScope.launch {
+            spamRuleRepository.delete(ruleId)
+            spamClassifier.replaceRules(spamRuleRepository.getEnabledRulesOrdered())
+            spamReclassifyGateway.get().enqueueReclassify()
+        }
+    }
+
+    fun testSpamRule(sender: String, body: String) {
+        viewModelScope.launch {
+            spamClassifier.replaceRules(spamRuleRepository.getEnabledRulesOrdered())
+            val match = spamClassifier.classify(sender, body)
+            _spamTestResult.value = if (match == null) {
+                "No match (would go to Contacts/Inbox by folder rules)"
+            } else {
+                "Matched rule: ${match.ruleName} (#${match.ruleId})"
+            }
+        }
+    }
+
+    fun diagnosticsSnapshot(): DiagnosticsSnapshot = DiagnosticsSnapshot(
+        isDefaultSms = smsRoleController.isDefaultSms(),
+        importRunning = importProgress.value.isRunning,
+        lastImportCount = importProgress.value.imported,
+    )
 }

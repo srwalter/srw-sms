@@ -1,6 +1,11 @@
 package com.srwalter.sms
 
+import androidx.compose.ui.Modifier
+
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -10,19 +15,25 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import com.srwalter.sms.data.ImportDeps
 import com.srwalter.sms.data.ImportDepsHolder
 import com.srwalter.sms.data.ProviderWriteGates
+import com.srwalter.sms.data.ReclassifyDeps
+import com.srwalter.sms.data.ReclassifyDepsHolder
 import com.srwalter.sms.data.SmsImportHelper
+import com.srwalter.sms.data.SpamReclassifyHelper
 import com.srwalter.sms.data.db.SrwSmsDatabase
+import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.SmsRoleController
+import com.srwalter.sms.telephony.SystemNotifier
 import com.srwalter.sms.ui.DefaultSmsOnboarding
 import com.srwalter.sms.ui.SrwSmsAppNav
 import com.srwalter.sms.ui.theme.SrwSmsTheme
@@ -41,8 +52,14 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var contactRepository: ContactRepository
     @Inject lateinit var db: SrwSmsDatabase
     @Inject lateinit var gates: ProviderWriteGates
+    @Inject lateinit var spamClassifier: SpamClassifier
 
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var contactRefresh: ContactRefreshCoordinator? = null
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { /* results ignored — degraded modes ok */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,10 +67,18 @@ class MainActivity : ComponentActivity() {
             helper = SmsImportHelper(this, messageRepository, contactRepository, gates),
             db = db,
         )
-        // One-shot repair: merge threads that differ only by phone number format
+        ReclassifyDepsHolder.deps = ReclassifyDeps(
+            helper = SpamReclassifyHelper(db, spamClassifier),
+        )
+        contactRefresh = ContactRefreshCoordinator(contactRepository, messageRepository).also {
+            it.start()
+        }
         activityScope.launch {
             runCatching { messageRepository.rekeyAndMergeDuplicateThreads() }
         }
+
+        val deepLinkThreadId = intent.threadIdExtra()
+
         enableEdgeToEdge()
         setContent {
             SrwSmsTheme {
@@ -62,14 +87,45 @@ class MainActivity : ComponentActivity() {
                     requestRoleIntent = { smsRoleController.createRequestRoleIntent() as Intent? },
                     onRefreshDefault = { smsRoleController.isDefaultSms() },
                     sendToAddress = intent?.data?.schemeSpecificPart,
+                    initialThreadId = deepLinkThreadId,
+                    onBecameDefault = { requestRuntimePermissions() },
                 )
             }
+        }
+        if (smsRoleController.isDefaultSms()) {
+            requestRuntimePermissions()
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+    }
+
+    private fun requestRuntimePermissions() {
+        val needed = mutableListOf(
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.READ_PHONE_STATE,
+        )
+        if (Build.VERSION.SDK_INT >= 33) {
+            needed += Manifest.permission.POST_NOTIFICATIONS
+        }
+        val missing = needed.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    companion object {
+        fun Intent.threadIdExtra(): Long? {
+            if (action == SystemNotifier.ACTION_OPEN_THREAD || hasExtra(SystemNotifier.EXTRA_THREAD_ID)) {
+                val id = getLongExtra(SystemNotifier.EXTRA_THREAD_ID, -1L)
+                return id.takeIf { it > 0 }
+            }
+            return null
+        }
     }
 }
 
@@ -79,12 +135,16 @@ private fun DefaultSmsGate(
     requestRoleIntent: () -> Intent?,
     onRefreshDefault: () -> Boolean,
     sendToAddress: String?,
+    initialThreadId: Long?,
+    onBecameDefault: () -> Unit,
 ) {
     var defaultHeld by remember { mutableStateOf(isDefault) }
     val roleLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) {
-        defaultHeld = onRefreshDefault()
+        val now = onRefreshDefault()
+        defaultHeld = now
+        if (now) onBecameDefault()
     }
 
     if (!defaultHeld) {
@@ -95,7 +155,14 @@ private fun DefaultSmsGate(
         )
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
-            SrwSmsAppNav(initialAddress = sendToAddress)
+            SrwSmsAppNav(
+                initialAddress = sendToAddress,
+                initialThreadId = initialThreadId,
+                onRequestDefaultSms = {
+                    requestRoleIntent()?.let { roleLauncher.launch(it) }
+                },
+                onRequestPermissions = onBecameDefault,
+            )
         }
     }
 }

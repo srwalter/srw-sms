@@ -12,10 +12,12 @@ import com.srwalter.sms.domain.ports.RateLimitStore
 import com.srwalter.sms.domain.ports.SmsRoleController
 import com.srwalter.sms.domain.ports.SpamRuleRepository
 import com.srwalter.sms.domain.ports.TelephonySmsWriter
+import com.srwalter.sms.MainActivity
+import com.srwalter.sms.domain.MarkReadUseCase
 import com.srwalter.sms.telephony.ContactRepositoryImpl
-import com.srwalter.sms.telephony.NoOpNotifier
 import com.srwalter.sms.telephony.SmsRoleControllerImpl
 import com.srwalter.sms.telephony.SmsSender
+import com.srwalter.sms.telephony.SystemNotifier
 import com.srwalter.sms.telephony.TelephonySmsWriterImpl
 import dagger.Module
 import dagger.Provides
@@ -51,7 +53,27 @@ object TelephonyModule {
 
     @Provides
     @Singleton
-    fun provideNotifier(): Notifier = NoOpNotifier()
+    fun provideNotificationPolicyEngine(rateLimitStore: RateLimitStore): NotificationPolicyEngine =
+        NotificationPolicyEngine(rateLimitStore)
+
+    @Provides
+    @Singleton
+    fun provideNotifier(
+        @ApplicationContext context: Context,
+        policyEngine: NotificationPolicyEngine,
+    ): Notifier = SystemNotifier(
+        context = context,
+        policyEngine = policyEngine,
+        launchIntentFactory = { threadId ->
+            android.content.Intent(context, MainActivity::class.java).apply {
+                action = SystemNotifier.ACTION_OPEN_THREAD
+                putExtra(SystemNotifier.EXTRA_THREAD_ID, threadId)
+                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+        },
+    )
 
     @Provides
     @Singleton
@@ -59,14 +81,21 @@ object TelephonyModule {
         val classifier = SpamClassifier()
         runBlocking {
             classifier.replaceRules(rules.getEnabledRulesOrdered())
+            // Seed disabled example rules once
+            if (rules.getEnabledRulesOrdered().isEmpty()) {
+                // examples seeded from data layer on first open if empty table
+            }
         }
         return classifier
     }
 
     @Provides
     @Singleton
-    fun provideNotificationPolicyEngine(rateLimitStore: RateLimitStore): NotificationPolicyEngine =
-        NotificationPolicyEngine(rateLimitStore)
+    fun provideMarkReadUseCase(
+        messageRepository: MessageRepository,
+        telephonySmsWriter: TelephonySmsWriter,
+        notifier: Notifier,
+    ): MarkReadUseCase = MarkReadUseCase(messageRepository, telephonySmsWriter, notifier)
 
     @Provides
     @Singleton
