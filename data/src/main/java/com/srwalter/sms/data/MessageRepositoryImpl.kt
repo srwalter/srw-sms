@@ -433,12 +433,50 @@ class MessageRepositoryImpl(
             ),
         )
         val t = threads.getById(threadId) ?: return
-        if (displayName != null) {
-            threads.update(t.copy(display_name = displayName))
-        }
+        threads.update(
+            t.copy(
+                display_name = displayName ?: t.display_name,
+                photo_uri = photoUri ?: t.photo_uri,
+            ),
+        )
         if (recomputeFolder) {
             recomputeThreadFolder(threadId)
         }
+    }
+
+    override suspend fun refreshContactLinks(
+        resolve: suspend (address: String) -> com.srwalter.sms.domain.ports.ResolvedContact?,
+    ): Int {
+        val all = threads.getAll()
+        var updated = 0
+        for (t in all) {
+            val address = t.normalized_address_key.substringBefore('\u001F')
+            if (address.isBlank() || address.any { it.isLetter() }) continue
+            val contact = resolve(address)
+            if (contact == null) {
+                // Contact removed → clear link and recompute folder
+                val parts = participants.forThread(t.id)
+                for (p in parts) {
+                    participants.upsert(p.copy(contact_id = null, display_name_cache = null, photo_uri_cache = null))
+                }
+                if (t.photo_uri != null || (t.display_name.isNotBlank() && t.display_name != address)) {
+                    // Keep display name only if it was a contact name — clear photo
+                    threads.update(t.copy(photo_uri = null))
+                }
+                recomputeThreadFolder(t.id)
+                updated++
+            } else {
+                linkContact(
+                    threadId = t.id,
+                    address = address,
+                    contactId = contact.contactId,
+                    displayName = contact.displayName,
+                    photoUri = contact.photoUri,
+                )
+                updated++
+            }
+        }
+        return updated
     }
 
     companion object {

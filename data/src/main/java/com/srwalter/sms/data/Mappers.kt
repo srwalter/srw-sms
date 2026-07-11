@@ -28,6 +28,7 @@ fun ThreadEntity.toModel(): ThreadSummary = ThreadSummary(
     unreadCount = unread_count,
     notificationMutedUntilEpochMillis = notification_muted_until_epoch_millis,
     displayName = display_name,
+    photoUri = photo_uri,
 )
 
 fun MessageEntity.toModel(): Message = Message(

@@ -58,6 +58,12 @@ interface MessageRepository {
      * @return number of threads removed by merging
      */
     suspend fun rekeyAndMergeDuplicateThreads(): Int
+
+    /**
+     * Re-resolve contacts for all threads (titles, photos, folder). Used when
+     * ContactsContract changes or READ_CONTACTS is granted.
+     */
+    suspend fun refreshContactLinks(resolve: suspend (address: String) -> ResolvedContact?): Int
 }
 
 /**

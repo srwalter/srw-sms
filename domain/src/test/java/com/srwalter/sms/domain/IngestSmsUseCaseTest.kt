@@ -190,4 +190,8 @@ private class FakeMessageRepo : MessageRepository {
         rows.size
 
     override suspend fun rekeyAndMergeDuplicateThreads(): Int = 0
+
+    override suspend fun refreshContactLinks(
+        resolve: suspend (address: String) -> com.srwalter.sms.domain.ports.ResolvedContact?,
+    ): Int = 0
 }

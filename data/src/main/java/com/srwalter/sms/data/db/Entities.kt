@@ -27,6 +27,7 @@ data class ThreadEntity(
     val unread_count: Int = 0,
     val notification_muted_until_epoch_millis: Long? = null,
     val display_name: String = "",
+    val photo_uri: String? = null,
 )
 
 @Entity(

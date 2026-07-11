@@ -81,6 +81,7 @@ data class ThreadSummary(
     val unreadCount: Int = 0,
     val notificationMutedUntilEpochMillis: Long? = null,
     val displayName: String = "",
+    val photoUri: String? = null,
 )
 
 data class InboundMessageDraft(

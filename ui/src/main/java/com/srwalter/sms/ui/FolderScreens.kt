@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,10 +50,19 @@ import com.srwalter.sms.model.ThreadSummary
 @Composable
 fun SrwSmsAppNav(
     initialAddress: String? = null,
+    initialThreadId: Long? = null,
+    onRequestDefaultSms: () -> Unit = {},
+    onRequestPermissions: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: MessagingViewModel = hiltViewModel(),
 ) {
     val nav = rememberNavController()
+    LaunchedEffect(initialThreadId) {
+        val id = initialThreadId
+        if (id != null && id > 0) {
+            nav.navigate("thread/$id")
+        }
+    }
     val start = if (initialAddress.isNullOrBlank()) "folders" else "compose?address={initialAddress}"
     NavHost(navController = nav, startDestination = "folders", modifier = modifier) {
         composable("folders") {
@@ -61,6 +71,7 @@ fun SrwSmsAppNav(
                 onOpenThread = { id -> nav.navigate("thread/$id") },
                 onCompose = { nav.navigate("compose") },
                 onSpamSettings = { nav.navigate("spam_rules") },
+                onDiagnostics = { nav.navigate("diagnostics") },
             )
         }
         composable(
@@ -89,6 +100,14 @@ fun SrwSmsAppNav(
         composable("spam_rules") {
             SpamRulesScreen(viewModel = viewModel, onBack = { nav.popBackStack() })
         }
+        composable("diagnostics") {
+            DiagnosticsScreen(
+                snapshot = viewModel.diagnosticsSnapshot(),
+                onRequestDefaultSms = onRequestDefaultSms,
+                onRequestPermissions = onRequestPermissions,
+                onBack = { nav.popBackStack() },
+            )
+        }
     }
 }
 
@@ -99,6 +118,7 @@ fun FolderShell(
     onOpenThread: (Long) -> Unit,
     onCompose: () -> Unit,
     onSpamSettings: () -> Unit,
+    onDiagnostics: () -> Unit = {},
 ) {
     var folder by remember { mutableStateOf(Folder.INBOX) }
     val threads by viewModel.threads(folder).collectAsState(initial = emptyList())
@@ -121,6 +141,7 @@ fun FolderShell(
                     Button(onClick = viewModel::openImportDialog, modifier = Modifier.testTag("import_history")) {
                         Text("Import")
                     }
+                    Button(onClick = onDiagnostics) { Text("Diag") }
                     Button(onClick = onSpamSettings) { Text("Spam rules") }
                 },
             )
@@ -182,9 +203,19 @@ fun ThreadRow(thread: ThreadSummary, onClick: () -> Unit) {
             .padding(16.dp)
             .testTag("thread_${thread.id}"),
     ) {
-        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            val label = thread.displayName.ifBlank { thread.normalizedAddressKey }
             Text(
-                text = thread.displayName.ifBlank { thread.normalizedAddressKey },
+                text = label.take(1).uppercase(),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(end = 12.dp).testTag("thread_avatar"),
+            )
+            Text(
+                text = label,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -211,6 +242,7 @@ fun ThreadDetailScreen(
     viewModel: MessagingViewModel,
     onBack: () -> Unit,
 ) {
+    LaunchedEffect(threadId) { viewModel.openThread(threadId) }
     val messages by viewModel.messages(threadId).collectAsState(initial = emptyList())
     val thread by viewModel.thread(threadId).collectAsState(initial = null)
     Scaffold(
@@ -308,9 +340,12 @@ fun ComposeScreen(
 @Composable
 fun SpamRulesScreen(viewModel: MessagingViewModel, onBack: () -> Unit) {
     val rules by viewModel.spamRules.collectAsState()
+    val testResult by viewModel.spamTestResult.collectAsState()
     var name by remember { mutableStateOf("") }
     var pattern by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var testSender by remember { mutableStateOf("5551212") }
+    var testBody by remember { mutableStateOf("Congratulations you won free money") }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -320,7 +355,8 @@ fun SpamRulesScreen(viewModel: MessagingViewModel, onBack: () -> Unit) {
         },
     ) { padding ->
         Column(modifier = Modifier.padding(padding).padding(16.dp)) {
-            TextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, modifier = Modifier.fillMaxWidth())
+            Text("RE2 patterns. BOTH matches sender OR body. Fail-open on budget.", style = MaterialTheme.typography.bodySmall)
+            TextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             TextField(value = pattern, onValueChange = { pattern = it }, label = { Text("RE2 pattern") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(
@@ -329,15 +365,30 @@ fun SpamRulesScreen(viewModel: MessagingViewModel, onBack: () -> Unit) {
                     if (error == null) { name = ""; pattern = "" }
                 },
                 modifier = Modifier.padding(top = 8.dp),
-            ) { Text("Add rule") }
+            ) { Text("Add enabled rule") }
+            Text("Test harness", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 16.dp))
+            TextField(value = testSender, onValueChange = { testSender = it }, label = { Text("Sample sender") }, modifier = Modifier.fillMaxWidth())
+            TextField(value = testBody, onValueChange = { testBody = it }, label = { Text("Sample body") }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+            Button(onClick = { viewModel.testSpamRule(testSender, testBody) }, modifier = Modifier.padding(top = 4.dp).testTag("spam_test")) {
+                Text("Test rules")
+            }
+            testResult?.let { Text(it, modifier = Modifier.padding(top = 4.dp).testTag("spam_test_result")) }
             LazyColumn(modifier = Modifier.padding(top = 16.dp)) {
                 items(rules, key = { it.id }) { r ->
-                    Text("${r.orderIndex}. ${r.name}  /${r.pattern}/  enabled=${r.enabled}")
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Text("${r.orderIndex}. ${r.name}  /${r.pattern}/")
+                        Text("enabled=${r.enabled}  target=${r.target}", style = MaterialTheme.typography.labelSmall)
+                        Row {
+                            Button(onClick = { viewModel.toggleSpamRule(r) }) { Text(if (r.enabled) "Disable" else "Enable") }
+                            Button(onClick = { viewModel.deleteSpamRule(r.id) }, modifier = Modifier.padding(start = 8.dp)) { Text("Delete") }
+                        }
+                    }
                 }
             }
         }
     }
 }
+
 
 @Composable
 fun ImportProgressBanner(
