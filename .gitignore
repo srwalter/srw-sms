@@ -20,3 +20,5 @@ out/
 *.log
 *.hprof
 .kotlin/
+plan.html
+*.html.bak
