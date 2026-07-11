@@ -235,7 +235,7 @@ interface MmsPendingDao {
 
     @Query(
         "UPDATE mms_pending SET status = :status, status_detail = :detail, " +
-            "local_path = :localPath, attempt_count = :attempts WHERE id = :id",
+            "local_path = :localPath, attempt_count = :attempts, message_id = :messageId WHERE id = :id",
     )
     suspend fun updateDownloadResult(
         id: Long,
@@ -243,6 +243,7 @@ interface MmsPendingDao {
         detail: String?,
         localPath: String?,
         attempts: Int,
+        messageId: Long?,
     )
 
     @Query("SELECT * FROM mms_pending WHERE id = :id LIMIT 1")
@@ -250,6 +251,28 @@ interface MmsPendingDao {
 
     @Query("UPDATE mms_pending SET attempt_count = attempt_count + 1 WHERE id = :id")
     suspend fun incrementAttempts(id: Long)
+}
+
+@Dao
+interface AttachmentDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(row: AttachmentEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(rows: List<AttachmentEntity>)
+
+    @Query("SELECT * FROM attachments WHERE message_id = :messageId ORDER BY part_index ASC")
+    suspend fun listForMessage(messageId: Long): List<AttachmentEntity>
+
+    @Query(
+        "SELECT a.* FROM attachments a " +
+            "INNER JOIN messages m ON m.id = a.message_id " +
+            "WHERE m.thread_id = :threadId ORDER BY a.message_id, a.part_index",
+    )
+    fun observeForThread(threadId: Long): Flow<List<AttachmentEntity>>
+
+    @Query("DELETE FROM attachments WHERE message_id = :messageId")
+    suspend fun deleteForMessage(messageId: Long)
 }
 
 @Dao

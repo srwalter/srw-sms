@@ -31,4 +31,18 @@ data class MmsPending(
     /** App-private path to raw RetrieveConf PDU when DOWNLOADED. */
     val localPath: String? = null,
     val attemptCount: Int = 0,
+    /** Room message id after successful ingest (PR14). */
+    val messageId: Long? = null,
+)
+
+/** App-private MMS part stored under files/mms/. */
+data class Attachment(
+    val id: Long = 0,
+    val messageId: Long,
+    val partIndex: Int,
+    val contentType: String,
+    val fileName: String,
+    val localPath: String,
+    val sizeBytes: Long,
+    val providerPartId: Long? = null,
 )

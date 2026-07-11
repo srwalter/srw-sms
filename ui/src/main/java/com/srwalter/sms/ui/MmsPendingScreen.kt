@@ -153,9 +153,13 @@ private fun MmsPendingRow(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
         )
-        if (item.status == MmsPendingStatus.DOWNLOADED && !item.localPath.isNullOrBlank()) {
+        if (item.status == MmsPendingStatus.DOWNLOADED) {
             Text(
-                text = "Saved locally (attachments UI in a later release)",
+                text = if (item.messageId != null) {
+                    "In conversation (message #${item.messageId})"
+                } else {
+                    "Downloaded — open the conversation after ingest finishes"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

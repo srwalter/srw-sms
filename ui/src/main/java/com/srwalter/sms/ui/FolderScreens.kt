@@ -1,6 +1,9 @@
 package com.srwalter.sms.ui
 
+import android.content.Intent
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -21,7 +25,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -57,18 +64,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.srwalter.sms.model.Attachment
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.Message
+import com.srwalter.sms.model.MessageType
 import com.srwalter.sms.model.ThreadSummary
+import java.io.File
 
 @Composable
 fun SrwSmsAppNav(
@@ -454,6 +466,8 @@ fun ThreadDetailScreen(
 ) {
     LaunchedEffect(threadId) { viewModel.openThread(threadId) }
     val messages by viewModel.messages(threadId).collectAsState(initial = emptyList())
+    val attachments by viewModel.attachments(threadId).collectAsState(initial = emptyList())
+    val attachmentsByMessage = remember(attachments) { attachments.groupBy { it.messageId } }
     val thread by viewModel.thread(threadId).collectAsState(initial = null)
     var replyText by remember(threadId) { mutableStateOf("") }
     var sending by remember(threadId) { mutableStateOf(false) }
@@ -517,7 +531,10 @@ fun ThreadDetailScreen(
             reverseLayout = false,
         ) {
             items(messages, key = { it.id }) { m ->
-                MessageBubble(m)
+                MessageBubble(
+                    message = m,
+                    attachments = attachmentsByMessage[m.id].orEmpty(),
+                )
             }
         }
     }
@@ -580,15 +597,110 @@ fun ReplyBar(
 }
 
 @Composable
-fun MessageBubble(message: Message) {
-    Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+fun MessageBubble(
+    message: Message,
+    attachments: List<Attachment> = emptyList(),
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(12.dp)
+            .testTag("message_${message.id}"),
+    ) {
         Text(
             text = if (message.direction.name == "OUT") "You" else message.senderAddress,
             style = MaterialTheme.typography.labelSmall,
         )
-        Text(text = message.body, style = MaterialTheme.typography.bodyLarge)
+        if (message.type == MessageType.MMS) {
+            Text(
+                text = "MMS",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("message_mms_badge_${message.id}"),
+            )
+        }
+        message.subject?.takeIf { it.isNotBlank() }?.let { sub ->
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (message.body.isNotBlank()) {
+            Text(text = message.body, style = MaterialTheme.typography.bodyLarge)
+        }
+        attachments.forEach { att ->
+            AttachmentRow(
+                attachment = att,
+                onOpen = {
+                    runCatching {
+                        val file = File(att.localPath)
+                        if (!file.exists()) return@runCatching
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            file,
+                        )
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, att.contentType)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(intent, att.fileName))
+                    }
+                },
+            )
+        }
         if (message.isSpam) {
             Text("spam", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+private fun AttachmentRow(
+    attachment: Attachment,
+    onOpen: () -> Unit,
+) {
+    val isImage = attachment.contentType.startsWith("image/")
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onOpen)
+            .testTag("attachment_${attachment.id}"),
+    ) {
+        if (isImage) {
+            val bitmap = remember(attachment.localPath) {
+                runCatching {
+                    BitmapFactory.decodeFile(attachment.localPath)
+                }.getOrNull()
+            }
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = attachment.fileName,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .testTag("attachment_image_${attachment.id}"),
+                    contentScale = ContentScale.Fit,
+                )
+            } else {
+                Text(
+                    text = "Image: ${attachment.fileName}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        } else if (!attachment.contentType.startsWith("text/")) {
+            Text(
+                text = "${attachment.contentType} · ${attachment.fileName} (${attachment.sizeBytes} B)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
     }
 }

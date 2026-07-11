@@ -10,22 +10,24 @@ import androidx.room.RoomDatabase
         ThreadEntity::class,
         ThreadParticipantEntity::class,
         MessageEntity::class,
+        AttachmentEntity::class,
         SpamRuleEntity::class,
         SelfWriteLogEntity::class,
         PendingProviderDeleteEntity::class,
         PendingReconcileEntity::class,
-NotificationRateStateEntity::class,
+        NotificationRateStateEntity::class,
         NotificationFolderPrefsEntity::class,
         MmsPendingEntity::class,
         AppMetaEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class SrwSmsDatabase : RoomDatabase() {
     abstract fun threadDao(): ThreadDao
     abstract fun participantDao(): ParticipantDao
     abstract fun messageDao(): MessageDao
+    abstract fun attachmentDao(): AttachmentDao
     abstract fun spamRuleDao(): SpamRuleDao
     abstract fun selfWriteLogDao(): SelfWriteLogDao
     abstract fun pendingDeleteDao(): PendingDeleteDao

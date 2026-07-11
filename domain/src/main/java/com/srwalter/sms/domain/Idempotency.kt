@@ -24,6 +24,22 @@ object Idempotency {
         return sha256Hex(material)
     }
 
+    fun mmsKey(
+        transactionId: String,
+        contentLocation: String,
+        pduSha256OrEmpty: String,
+        subscriptionId: Int,
+    ): String {
+        val material = listOf(
+            "mms",
+            subscriptionId.toString(),
+            transactionId,
+            contentLocation,
+            pduSha256OrEmpty,
+        ).joinToString("|")
+        return sha256Hex(material)
+    }
+
     fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         return digest.joinToString("") { "%02x".format(it) }

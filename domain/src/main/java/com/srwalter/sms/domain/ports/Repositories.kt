@@ -1,8 +1,10 @@
 package com.srwalter.sms.domain.ports
 
 import com.srwalter.sms.domain.FolderNotificationConfig
+import com.srwalter.sms.model.Attachment
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.InboundMessageDraft
+import com.srwalter.sms.model.InboundMmsDraft
 import com.srwalter.sms.model.Message
 import com.srwalter.sms.model.OutboundMessageDraft
 import com.srwalter.sms.model.SpamRule
@@ -14,7 +16,13 @@ interface MessageRepository {
 
     suspend fun upsertInbound(msg: InboundMessageDraft): Message
 
+    suspend fun upsertInboundMms(msg: InboundMmsDraft): Message
+
     suspend fun upsertOutbound(msg: OutboundMessageDraft): Message
+
+    fun observeAttachmentsForThread(threadId: Long): Flow<List<Attachment>>
+
+    suspend fun listAttachments(messageId: Long): List<Attachment>
 
     suspend fun markRead(threadId: Long, read: Boolean)
 

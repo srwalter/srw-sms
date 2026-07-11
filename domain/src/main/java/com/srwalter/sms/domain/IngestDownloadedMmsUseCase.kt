@@ -1,0 +1,204 @@
+package com.srwalter.sms.domain
+
+import com.srwalter.sms.domain.ports.ContactRepository
+import com.srwalter.sms.domain.ports.MessageRepository
+import com.srwalter.sms.domain.ports.MmsAckSender
+import com.srwalter.sms.domain.ports.MmsPartFileWriter
+import com.srwalter.sms.domain.ports.MmsPduParser
+import com.srwalter.sms.domain.ports.MmsPendingRepository
+import com.srwalter.sms.domain.ports.Notifier
+import com.srwalter.sms.domain.ports.TelephonyMmsWriter
+import com.srwalter.sms.model.Folder
+import com.srwalter.sms.model.InboundMmsDraft
+import com.srwalter.sms.model.Message
+import com.srwalter.sms.model.MmsPending
+import com.srwalter.sms.model.MmsPendingStatus
+import com.srwalter.sms.model.ThreadSummary
+import java.io.File
+
+data class IngestMmsMessageResult(
+    val message: Message?,
+    val thread: ThreadSummary?,
+    val folder: Folder?,
+    val duplicate: Boolean,
+    val detail: String,
+)
+
+/**
+ * After RetrieveConf is on disk: parse parts, dual-write provider + Room, spam/folder/notify (PR14).
+ */
+class IngestDownloadedMmsUseCase(
+    private val pendingRepository: MmsPendingRepository,
+    private val messageRepository: MessageRepository,
+    private val pduParser: MmsPduParser,
+    private val partFileWriter: MmsPartFileWriter,
+    private val telephonyMmsWriter: TelephonyMmsWriter,
+    private val contactRepository: ContactRepository,
+    private val spamClassifier: SpamClassifier,
+    private val notifier: Notifier,
+    private val ackSender: MmsAckSender,
+) {
+    suspend fun ingest(pendingId: Long, localPath: String? = null, pduBytes: ByteArray? = null): IngestMmsMessageResult {
+        val pending = pendingRepository.getById(pendingId)
+            ?: return IngestMmsMessageResult(null, null, null, false, "not_found")
+
+        val existingMessageId = pending.messageId
+        if (existingMessageId != null) {
+            val msg = messageRepository.getMessage(existingMessageId)
+            val thread = msg?.let { messageRepository.getThread(it.threadId) }
+            return IngestMmsMessageResult(msg, thread, thread?.folder, duplicate = true, detail = "already_ingested")
+        }
+
+        val bytes = pduBytes
+            ?: localPath?.let { path -> runCatching { File(path).readBytes() }.getOrNull() }
+            ?: pending.localPath?.let { path -> runCatching { File(path).readBytes() }.getOrNull() }
+            ?: return IngestMmsMessageResult(null, null, null, false, "no_pdu_bytes")
+
+        if (bytes.isEmpty()) {
+            return IngestMmsMessageResult(null, null, null, false, "empty_pdu")
+        }
+
+        val pduSha = Idempotency.sha256Hex(bytes)
+        val key = Idempotency.mmsKey(
+            transactionId = pending.transactionId,
+            contentLocation = pending.contentLocation,
+            pduSha256OrEmpty = pduSha,
+            subscriptionId = pending.subscriptionId,
+        )
+        messageRepository.findByIdempotencyKey(key)?.let { existing ->
+            val thread = messageRepository.getThread(existing.threadId)
+            pendingRepository.markDownloadResult(
+                id = pendingId,
+                status = MmsPendingStatus.DOWNLOADED,
+                detail = "ingested_duplicate",
+                localPath = pending.localPath ?: localPath,
+                attempts = pending.attemptCount,
+                messageId = existing.id,
+            )
+            return IngestMmsMessageResult(existing, thread, thread?.folder, duplicate = true, detail = "duplicate_key")
+        }
+
+        val parsed = pduParser.parseRetrieveConf(bytes)
+        val from = cleanAddress(parsed.fromAddress)
+            ?: cleanAddress(pending.fromAddress)
+            ?: "unknown"
+        val subject = parsed.subject?.takeIf { it.isNotBlank() } ?: pending.subject
+        val textBody = buildTextBody(parsed.parts.map { it.contentType to it.data })
+        val displayParts = parsed.parts.filterNot {
+            it.contentType.equals("application/smil", ignoreCase = true)
+        }
+        val attachmentDrafts = partFileWriter.writeParts(
+            if (displayParts.isNotEmpty()) displayParts else parsed.parts,
+        )
+        // Prefer non-smil non-raw for provider parts
+        val providerParts = attachmentDrafts.filterNot {
+            it.contentType.equals("application/smil", ignoreCase = true) ||
+                it.contentType.equals("application/vnd.wap.mms-message", ignoreCase = true)
+        }
+
+        val match = spamClassifier.classify(from, listOfNotNull(subject, textBody).joinToString("\n"))
+        val contact = contactRepository.resolve(from)
+
+        val provider = telephonyMmsWriter.insertInbox(
+            address = from,
+            subject = subject,
+            body = textBody,
+            timestampMs = pending.receivedAtEpochMs,
+            subscriptionId = pending.subscriptionId,
+            parts = providerParts.ifEmpty { attachmentDrafts },
+        )
+
+        // Merge provider part ids when available
+        val partsWithIds = attachmentDrafts.mapIndexed { index, draft ->
+            val pid = provider.partIds.getOrNull(index)
+            if (pid != null) draft.copy(providerPartId = pid) else draft
+        }
+
+        val draft = InboundMmsDraft(
+            idempotencyKey = key,
+            address = from,
+            senderAddress = from,
+            body = textBody.ifBlank {
+                when {
+                    !subject.isNullOrBlank() -> subject
+                    partsWithIds.any { it.contentType.startsWith("image/") } -> "(image)"
+                    partsWithIds.isNotEmpty() -> "(attachment)"
+                    else -> "(MMS)"
+                }
+            },
+            subject = subject,
+            timestamp = pending.receivedAtEpochMs,
+            subscriptionId = pending.subscriptionId,
+            providerMmsId = provider.providerMmsId,
+            providerThreadId = provider.providerThreadId,
+            isSpam = match != null,
+            spamMatchedRuleId = match?.ruleId,
+            needsProviderSync = !provider.success,
+            attachments = partsWithIds,
+        )
+
+        val message = messageRepository.upsertInboundMms(draft)
+
+        if (contact != null) {
+            messageRepository.linkContact(
+                threadId = message.threadId,
+                address = from,
+                contactId = contact.contactId,
+                displayName = contact.displayName,
+                photoUri = contact.photoUri,
+            )
+        } else {
+            messageRepository.recomputeThreadFolder(message.threadId)
+        }
+
+        pendingRepository.markDownloadResult(
+            id = pendingId,
+            status = MmsPendingStatus.DOWNLOADED,
+            detail = if (provider.success) "ingested" else "ingested_provider_fail:${provider.errorMessage}",
+            localPath = pending.localPath ?: localPath,
+            attempts = pending.attemptCount,
+            messageId = message.id,
+        )
+
+        // Soft-fail NotifyResp
+        runCatching {
+            ackSender.sendNotifyResp(
+                contentLocation = pending.contentLocation,
+                transactionId = pending.transactionId,
+                subscriptionId = pending.subscriptionId,
+            )
+        }
+
+        val thread = messageRepository.getThread(message.threadId)
+            ?: ThreadSummary(
+                id = message.threadId,
+                normalizedAddressKey = from,
+                folder = if (match != null) Folder.SPAM else Folder.INBOX,
+            )
+        notifier.onNewMessage(thread, message, thread.folder)
+        return IngestMmsMessageResult(
+            message = message,
+            thread = thread,
+            folder = thread.folder,
+            duplicate = false,
+            detail = "ok",
+        )
+    }
+
+    private fun buildTextBody(parts: List<Pair<String, ByteArray>>): String {
+        return parts
+            .filter { (ct, _) -> ct.startsWith("text/plain", ignoreCase = true) }
+            .mapNotNull { (_, data) ->
+                runCatching { data.toString(Charsets.UTF_8).trim() }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+            }
+            .joinToString("\n")
+            .trim()
+    }
+
+    private fun cleanAddress(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val s = raw.trim().substringBefore('/').trim()
+        return s.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }?.take(32)
+    }
+}

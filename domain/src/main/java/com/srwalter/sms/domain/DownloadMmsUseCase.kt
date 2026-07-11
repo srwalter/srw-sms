@@ -7,13 +7,13 @@ import com.srwalter.sms.domain.ports.MmsTransport
 import com.srwalter.sms.model.MmsPendingStatus
 
 /**
- * Orchestrate MMS retrieve (PR13): status transitions + transport download.
- * Does not yet parse parts or write Telephony provider (PR14).
+ * Orchestrate MMS retrieve (PR13) then ingest into Room/Telephony (PR14).
  */
 class DownloadMmsUseCase(
     private val pendingRepository: MmsPendingRepository,
     private val transport: MmsTransport,
     private val featureFlags: MmsFeatureFlags,
+    private val ingestDownloadedMms: IngestDownloadedMmsUseCase,
     private val maxAttempts: Int = 5,
 ) {
     suspend fun download(pendingId: Long, force: Boolean = false): MmsDownloadResult {
@@ -23,10 +23,19 @@ class DownloadMmsUseCase(
         val pending = pendingRepository.getById(pendingId)
             ?: return MmsDownloadResult.Failed("not_found", retryable = false)
 
+        // Already fully ingested
+        if (pending.messageId != null && pending.status == MmsPendingStatus.DOWNLOADED) {
+            val path = pending.localPath.orEmpty()
+            return MmsDownloadResult.Ok(ByteArray(0), path)
+        }
+
         val existingPath = pending.localPath
         if (pending.status == MmsPendingStatus.DOWNLOADED && !existingPath.isNullOrBlank()) {
+            // PDU on disk but not ingested yet (or re-ingest)
+            runCatching { ingestDownloadedMms.ingest(pendingId, localPath = existingPath) }
             return MmsDownloadResult.Ok(ByteArray(0), existingPath)
         }
+
         val expiry = pending.expiryEpochMs
         if (expiry != null &&
             expiry > 0 &&
@@ -55,6 +64,14 @@ class DownloadMmsUseCase(
                     localPath = result.localPath,
                     attempts = refreshed.attemptCount,
                 )
+                // Parse + provider + Room + notify (best-effort; download already durable)
+                runCatching {
+                    ingestDownloadedMms.ingest(
+                        pendingId = pendingId,
+                        localPath = result.localPath,
+                        pduBytes = result.bytes.takeIf { it.isNotEmpty() },
+                    )
+                }
             }
             is MmsDownloadResult.WaitingForMobileData -> {
                 pendingRepository.markDownloadResult(

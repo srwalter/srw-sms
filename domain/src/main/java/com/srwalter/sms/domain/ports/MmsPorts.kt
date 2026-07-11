@@ -1,5 +1,7 @@
 package com.srwalter.sms.domain.ports
 
+import com.srwalter.sms.model.Attachment
+import com.srwalter.sms.model.AttachmentDraft
 import com.srwalter.sms.model.MmsPending
 import com.srwalter.sms.model.MmsPendingStatus
 import kotlinx.coroutines.flow.Flow
@@ -29,7 +31,60 @@ interface MmsPendingRepository {
         detail: String?,
         localPath: String?,
         attempts: Int,
+        messageId: Long? = null,
     )
+}
+
+/** Parsed part from RetrieveConf before app-file write. */
+data class ParsedMmsPart(
+    val contentType: String,
+    val name: String?,
+    val data: ByteArray,
+    val contentId: String? = null,
+)
+
+data class ParsedRetrieveConf(
+    val fromAddress: String?,
+    val subject: String?,
+    val transactionId: String?,
+    val parts: List<ParsedMmsPart>,
+)
+
+interface MmsPduParser {
+    fun parseRetrieveConf(bytes: ByteArray): ParsedRetrieveConf
+}
+
+data class MmsProviderInsertResult(
+    val providerMmsId: Long?,
+    val providerThreadId: Long?,
+    val partIds: List<Long>,
+    val success: Boolean,
+    val errorMessage: String? = null,
+)
+
+interface TelephonyMmsWriter {
+    suspend fun insertInbox(
+        address: String,
+        subject: String?,
+        body: String,
+        timestampMs: Long,
+        subscriptionId: Int,
+        parts: List<AttachmentDraft>,
+    ): MmsProviderInsertResult
+}
+
+/** Soft-fail NotifyResp / AcknowledgeInd after successful retrieve. */
+interface MmsAckSender {
+    suspend fun sendNotifyResp(
+        contentLocation: String,
+        transactionId: String,
+        subscriptionId: Int,
+    ): Boolean
+}
+
+/** Write decoded parts to app-private files/mms/. */
+interface MmsPartFileWriter {
+    fun writeParts(parts: List<ParsedMmsPart>): List<AttachmentDraft>
 }
 
 interface MmsFeatureFlags {

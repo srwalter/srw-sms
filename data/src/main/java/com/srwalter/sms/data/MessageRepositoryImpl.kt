@@ -2,6 +2,7 @@ package com.srwalter.sms.data
 
 import androidx.room.withTransaction
 import com.srwalter.sms.common.PhoneNormalize
+import com.srwalter.sms.data.db.AttachmentEntity
 import com.srwalter.sms.data.db.MessageEntity
 import com.srwalter.sms.data.db.SrwSmsDatabase
 import com.srwalter.sms.data.db.ThreadEntity
@@ -9,9 +10,11 @@ import com.srwalter.sms.data.db.ThreadParticipantEntity
 import com.srwalter.sms.domain.FolderRouter
 import com.srwalter.sms.domain.ports.HistoryImportRow
 import com.srwalter.sms.domain.ports.MessageRepository
+import com.srwalter.sms.model.Attachment
 import com.srwalter.sms.model.Direction
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.InboundMessageDraft
+import com.srwalter.sms.model.InboundMmsDraft
 import com.srwalter.sms.model.Message
 import com.srwalter.sms.model.MessageStatus
 import com.srwalter.sms.model.OutboundMessageDraft
@@ -26,6 +29,7 @@ class MessageRepositoryImpl(
     private val threads = db.threadDao()
     private val participants = db.participantDao()
     private val messages = db.messageDao()
+    private val attachments = db.attachmentDao()
 
     override suspend fun findByIdempotencyKey(key: String): Message? =
         messages.findByIdempotencyKey(key)?.toModel()
@@ -66,6 +70,76 @@ class MessageRepositoryImpl(
         recomputeThreadFolder(threadId)
         return messages.getById(id)!!.toModel()
     }
+
+    override suspend fun upsertInboundMms(msg: InboundMmsDraft): Message {
+        val existing = messages.findByIdempotencyKey(msg.idempotencyKey)
+        if (existing != null) return existing.toModel()
+
+        val snippet = buildString {
+            if (!msg.subject.isNullOrBlank()) append(msg.subject)
+            if (msg.body.isNotBlank()) {
+                if (isNotEmpty()) append(" — ")
+                append(msg.body)
+            }
+            if (isEmpty() && msg.attachments.isNotEmpty()) {
+                append(msg.attachments.first().contentType)
+            }
+            if (isEmpty()) append("MMS")
+        }
+        val addressKey = PhoneNormalize.normalizedAddressKey(listOf(msg.address))
+        val threadId = ensureThread(
+            addressKey = addressKey,
+            address = msg.address,
+            providerThreadId = msg.providerThreadId,
+            displayName = msg.address,
+            direction = Direction.IN,
+            body = snippet,
+            timestamp = msg.timestamp,
+            isSpam = msg.isSpam,
+        )
+
+        val entity = MessageEntity(
+            thread_id = threadId,
+            provider_mms_id = msg.providerMmsId,
+            idempotency_key = msg.idempotencyKey,
+            type = "MMS",
+            direction = Direction.IN.name,
+            sender_address = msg.senderAddress,
+            body = msg.body.ifBlank { snippet },
+            subject = msg.subject,
+            timestamp = msg.timestamp,
+            subscription_id = msg.subscriptionId,
+            status = MessageStatus.RECEIVED.name,
+            read = false,
+            is_spam = msg.isSpam,
+            spam_matched_rule_id = msg.spamMatchedRuleId,
+            needs_provider_sync = msg.needsProviderSync,
+        )
+        val id = messages.insert(entity)
+        if (msg.attachments.isNotEmpty()) {
+            attachments.insertAll(
+                msg.attachments.map { a ->
+                    AttachmentEntity(
+                        message_id = id,
+                        part_index = a.partIndex,
+                        content_type = a.contentType,
+                        file_name = a.fileName,
+                        local_path = a.localPath,
+                        size_bytes = a.sizeBytes,
+                        provider_part_id = a.providerPartId,
+                    )
+                },
+            )
+        }
+        recomputeThreadFolder(threadId)
+        return messages.getById(id)!!.toModel()
+    }
+
+    override fun observeAttachmentsForThread(threadId: Long): Flow<List<Attachment>> =
+        attachments.observeForThread(threadId).map { list -> list.map { it.toModel() } }
+
+    override suspend fun listAttachments(messageId: Long): List<Attachment> =
+        attachments.listForMessage(messageId).map { it.toModel() }
 
     override suspend fun upsertOutbound(msg: OutboundMessageDraft): Message {
         val existing = messages.findByIdempotencyKey(msg.idempotencyKey)

@@ -4,6 +4,7 @@ import android.content.Context
 import com.srwalter.sms.data.ProviderWriteGates
 import com.srwalter.sms.MainActivity
 import com.srwalter.sms.domain.DownloadMmsUseCase
+import com.srwalter.sms.domain.IngestDownloadedMmsUseCase
 import com.srwalter.sms.domain.IngestMmsNotificationUseCase
 import com.srwalter.sms.domain.IngestSmsUseCase
 import com.srwalter.sms.domain.MarkReadUseCase
@@ -11,7 +12,10 @@ import com.srwalter.sms.domain.NotificationPolicyEngine
 import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
+import com.srwalter.sms.domain.ports.MmsAckSender
 import com.srwalter.sms.domain.ports.MmsFeatureFlags
+import com.srwalter.sms.domain.ports.MmsPartFileWriter
+import com.srwalter.sms.domain.ports.MmsPduParser
 import com.srwalter.sms.domain.ports.MmsPendingRepository
 import com.srwalter.sms.domain.ports.MmsTransport
 import com.srwalter.sms.domain.ports.NotificationPrefsRepository
@@ -19,13 +23,18 @@ import com.srwalter.sms.domain.ports.Notifier
 import com.srwalter.sms.domain.ports.RateLimitStore
 import com.srwalter.sms.domain.ports.SmsRoleController
 import com.srwalter.sms.domain.ports.SpamRuleRepository
+import com.srwalter.sms.domain.ports.TelephonyMmsWriter
 import com.srwalter.sms.domain.ports.TelephonySmsWriter
 import com.srwalter.sms.telephony.ContactRepositoryImpl
 import com.srwalter.sms.telephony.SmsRoleControllerImpl
 import com.srwalter.sms.telephony.SmsSender
 import com.srwalter.sms.telephony.SystemNotifier
 import com.srwalter.sms.telephony.TelephonySmsWriterImpl
+import com.srwalter.sms.telephony.mms.MmsAckSenderImpl
+import com.srwalter.sms.telephony.mms.MmsPartFileWriterImpl
 import com.srwalter.sms.telephony.mms.MmsTransportImpl
+import com.srwalter.sms.telephony.mms.RetrieveConfParser
+import com.srwalter.sms.telephony.mms.TelephonyMmsWriterImpl
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -153,10 +162,68 @@ object TelephonyModule {
 
     @Provides
     @Singleton
+    fun provideMmsPduParser(): MmsPduParser = RetrieveConfParser()
+
+    @Provides
+    @Singleton
+    fun provideMmsPartFileWriter(@ApplicationContext context: Context): MmsPartFileWriter =
+        MmsPartFileWriterImpl(context)
+
+    @Provides
+    @Singleton
+    fun provideTelephonyMmsWriter(@ApplicationContext context: Context): TelephonyMmsWriter =
+        TelephonyMmsWriterImpl(context)
+
+    @Provides
+    @Singleton
+    fun provideMmsAckSender(@ApplicationContext context: Context): MmsAckSender =
+        MmsAckSenderImpl(context)
+
+    @Provides
+    @Singleton
+    fun provideIngestDownloadedMmsUseCase(
+        pendingRepository: MmsPendingRepository,
+        messageRepository: MessageRepository,
+        pduParser: MmsPduParser,
+        partFileWriter: MmsPartFileWriter,
+        telephonyMmsWriter: TelephonyMmsWriter,
+        contactRepository: ContactRepository,
+        spamClassifier: SpamClassifier,
+        notifier: Notifier,
+        ackSender: MmsAckSender,
+        gates: ProviderWriteGates,
+    ): IngestDownloadedMmsUseCase = IngestDownloadedMmsUseCase(
+        pendingRepository = pendingRepository,
+        messageRepository = messageRepository,
+        pduParser = pduParser,
+        partFileWriter = partFileWriter,
+        telephonyMmsWriter = object : TelephonyMmsWriter by telephonyMmsWriter {
+            override suspend fun insertInbox(
+                address: String,
+                subject: String?,
+                body: String,
+                timestampMs: Long,
+                subscriptionId: Int,
+                parts: List<com.srwalter.sms.model.AttachmentDraft>,
+            ) = telephonyMmsWriter.insertInbox(
+                address, subject, body, timestampMs, subscriptionId, parts,
+            ).also { result ->
+                result.providerMmsId?.let { gates.logSelfWrite("content://mms/inbox", it, "INSERT") }
+            }
+        },
+        contactRepository = contactRepository,
+        spamClassifier = spamClassifier,
+        notifier = notifier,
+        ackSender = ackSender,
+    )
+
+    @Provides
+    @Singleton
     fun provideDownloadMmsUseCase(
         pendingRepository: MmsPendingRepository,
         transport: MmsTransport,
         featureFlags: MmsFeatureFlags,
+        ingestDownloadedMms: IngestDownloadedMmsUseCase,
     ): DownloadMmsUseCase =
-        DownloadMmsUseCase(pendingRepository, transport, featureFlags)
+        DownloadMmsUseCase(pendingRepository, transport, featureFlags, ingestDownloadedMms)
 }

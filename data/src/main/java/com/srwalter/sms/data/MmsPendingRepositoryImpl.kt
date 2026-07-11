@@ -49,8 +49,9 @@ class MmsPendingRepositoryImpl(
         detail: String?,
         localPath: String?,
         attempts: Int,
+        messageId: Long?,
     ) {
-        dao.updateDownloadResult(id, status.name, detail, localPath, attempts)
+        dao.updateDownloadResult(id, status.name, detail, localPath, attempts, messageId)
     }
 
     private fun MmsPending.toEntity() = MmsPendingEntity(
@@ -68,6 +69,7 @@ class MmsPendingRepositoryImpl(
         raw_pdu_sha256 = rawPduSha256,
         local_path = localPath,
         attempt_count = attemptCount,
+        message_id = messageId,
     )
 
     private fun MmsPendingEntity.toModel() = MmsPending(
@@ -85,5 +87,6 @@ class MmsPendingRepositoryImpl(
         rawPduSha256 = raw_pdu_sha256,
         localPath = local_path,
         attemptCount = attempt_count,
+        messageId = message_id,
     )
 }

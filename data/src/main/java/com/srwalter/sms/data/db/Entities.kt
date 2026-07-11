@@ -64,6 +64,7 @@ data class ThreadParticipantEntity(
     indices = [
         Index(value = ["idempotency_key"], unique = true),
         Index(value = ["provider_sms_id"], unique = true),
+        Index(value = ["provider_mms_id"], unique = true),
         Index("thread_id"),
         Index("timestamp"),
     ],
@@ -87,6 +88,29 @@ data class MessageEntity(
     val spam_matched_rule_id: Long? = null,
     val is_spam: Boolean = false,
     val needs_provider_sync: Boolean = false,
+)
+
+@Entity(
+    tableName = "attachments",
+    foreignKeys = [
+        ForeignKey(
+            entity = MessageEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["message_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("message_id")],
+)
+data class AttachmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val message_id: Long,
+    val part_index: Int,
+    val content_type: String,
+    val file_name: String,
+    val local_path: String,
+    val size_bytes: Long,
+    val provider_part_id: Long? = null,
 )
 
 @Entity(tableName = "spam_rules")
@@ -172,6 +196,7 @@ data class MmsPendingEntity(
     val raw_pdu_sha256: String? = null,
     val local_path: String? = null,
     val attempt_count: Int = 0,
+    val message_id: Long? = null,
 )
 
 @Entity(tableName = "app_meta")

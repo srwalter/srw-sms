@@ -17,6 +17,7 @@ import com.srwalter.sms.domain.ports.NotificationPrefsRepository
 import com.srwalter.sms.domain.ports.SaveRuleResult
 import com.srwalter.sms.domain.ports.SmsRoleController
 import com.srwalter.sms.domain.ports.SpamRuleRepository
+import com.srwalter.sms.model.Attachment
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.MatchTarget
 import com.srwalter.sms.model.Message
@@ -158,6 +159,9 @@ class MessagingViewModel @Inject constructor(
 
     fun messages(threadId: Long): Flow<List<Message>> =
         messageRepository.observeMessages(threadId)
+
+    fun attachments(threadId: Long): Flow<List<Attachment>> =
+        messageRepository.observeAttachmentsForThread(threadId)
 
     fun thread(threadId: Long): Flow<ThreadSummary?> = flow {
         emit(messageRepository.getThread(threadId))

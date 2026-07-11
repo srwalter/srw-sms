@@ -99,6 +99,32 @@ data class InboundMessageDraft(
     val pduSha256: String? = null,
 )
 
+/** Draft for inbound MMS after RetrieveConf parse (PR14). */
+data class InboundMmsDraft(
+    val idempotencyKey: String,
+    val address: String,
+    val senderAddress: String,
+    val body: String,
+    val subject: String? = null,
+    val timestamp: Long,
+    val subscriptionId: Int,
+    val providerMmsId: Long? = null,
+    val providerThreadId: Long? = null,
+    val isSpam: Boolean = false,
+    val spamMatchedRuleId: Long? = null,
+    val needsProviderSync: Boolean = false,
+    val attachments: List<AttachmentDraft> = emptyList(),
+)
+
+data class AttachmentDraft(
+    val partIndex: Int,
+    val contentType: String,
+    val fileName: String,
+    val localPath: String,
+    val sizeBytes: Long,
+    val providerPartId: Long? = null,
+)
+
 data class OutboundMessageDraft(
     val idempotencyKey: String,
     val address: String,

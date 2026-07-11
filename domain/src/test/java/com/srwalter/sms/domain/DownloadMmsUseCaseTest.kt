@@ -1,11 +1,33 @@
 package com.srwalter.sms.domain
 
+import com.srwalter.sms.domain.ports.ContactRepository
+import com.srwalter.sms.domain.ports.MessageRepository
+import com.srwalter.sms.domain.ports.MmsAckSender
 import com.srwalter.sms.domain.ports.MmsDownloadResult
 import com.srwalter.sms.domain.ports.MmsFeatureFlags
+import com.srwalter.sms.domain.ports.MmsPartFileWriter
+import com.srwalter.sms.domain.ports.MmsPduParser
 import com.srwalter.sms.domain.ports.MmsPendingRepository
 import com.srwalter.sms.domain.ports.MmsTransport
+import com.srwalter.sms.domain.ports.Notifier
+import com.srwalter.sms.domain.ports.ParsedMmsPart
+import com.srwalter.sms.domain.ports.ParsedRetrieveConf
+import com.srwalter.sms.domain.ports.ResolvedContact
+import com.srwalter.sms.domain.ports.TelephonyMmsWriter
+import com.srwalter.sms.domain.ports.MmsProviderInsertResult
+import com.srwalter.sms.model.Attachment
+import com.srwalter.sms.model.AttachmentDraft
+import com.srwalter.sms.model.Folder
+import com.srwalter.sms.model.InboundMessageDraft
+import com.srwalter.sms.model.InboundMmsDraft
+import com.srwalter.sms.model.Message
+import com.srwalter.sms.model.MessageStatus
+import com.srwalter.sms.model.MessageType
 import com.srwalter.sms.model.MmsPending
 import com.srwalter.sms.model.MmsPendingStatus
+import com.srwalter.sms.model.OutboundMessageDraft
+import com.srwalter.sms.model.ThreadSummary
+import com.srwalter.sms.model.Direction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -18,22 +40,9 @@ class DownloadMmsUseCaseTest {
 
     @Test
     fun failsWhenFeatureDisabledUnlessForced() = runBlocking {
-        val repo = FakePendingRepo(
-            MmsPending(
-                id = 1,
-                transactionId = "t1",
-                contentLocation = "http://mmsc.example/m/1",
-                fromAddress = "+15551212",
-                subject = null,
-                expiryEpochMs = null,
-                sizeBytes = null,
-                subscriptionId = 1,
-                status = MmsPendingStatus.PENDING,
-                receivedAtEpochMs = 1L,
-            ),
-        )
+        val repo = FakePendingRepo(samplePending(1))
         val transport = FakeTransport(MmsDownloadResult.Ok(byteArrayOf(1, 2), "/tmp/x"))
-        val useCase = DownloadMmsUseCase(repo, transport, FakeFlags(enabled = false))
+        val useCase = buildUseCase(repo, transport, enabled = false)
 
         val blocked = useCase.download(1, force = false)
         assertTrue(blocked is MmsDownloadResult.Failed)
@@ -46,22 +55,9 @@ class DownloadMmsUseCaseTest {
 
     @Test
     fun marksWaitingForMobileData() = runBlocking {
-        val repo = FakePendingRepo(
-            MmsPending(
-                id = 2,
-                transactionId = "t2",
-                contentLocation = "http://mmsc.example/m/2",
-                fromAddress = null,
-                subject = null,
-                expiryEpochMs = null,
-                sizeBytes = null,
-                subscriptionId = -1,
-                status = MmsPendingStatus.PENDING,
-                receivedAtEpochMs = 1L,
-            ),
-        )
+        val repo = FakePendingRepo(samplePending(2))
         val transport = FakeTransport(MmsDownloadResult.WaitingForMobileData("no_mms_network"))
-        val useCase = DownloadMmsUseCase(repo, transport, FakeFlags(true))
+        val useCase = buildUseCase(repo, transport, enabled = true)
 
         val r = useCase.download(2)
         assertTrue(r is MmsDownloadResult.WaitingForMobileData)
@@ -70,22 +66,9 @@ class DownloadMmsUseCaseTest {
 
     @Test
     fun expiresWithoutCallingTransport() = runBlocking {
-        val repo = FakePendingRepo(
-            MmsPending(
-                id = 3,
-                transactionId = "t3",
-                contentLocation = "http://mmsc.example/m/3",
-                fromAddress = null,
-                subject = null,
-                expiryEpochMs = 1L,
-                sizeBytes = null,
-                subscriptionId = -1,
-                status = MmsPendingStatus.PENDING,
-                receivedAtEpochMs = 1L,
-            ),
-        )
+        val repo = FakePendingRepo(samplePending(3).copy(expiryEpochMs = 1L))
         val transport = FakeTransport(MmsDownloadResult.Ok(byteArrayOf(), "/x")).also { it.calls = 0 }
-        val useCase = DownloadMmsUseCase(repo, transport, FakeFlags(true))
+        val useCase = buildUseCase(repo, transport, enabled = true)
 
         val r = useCase.download(3)
         assertTrue(r is MmsDownloadResult.Failed)
@@ -96,23 +79,9 @@ class DownloadMmsUseCaseTest {
 
     @Test
     fun retryableFailureKeepsPendingUntilMaxAttempts() = runBlocking {
-        val repo = FakePendingRepo(
-            MmsPending(
-                id = 4,
-                transactionId = "t4",
-                contentLocation = "http://mmsc.example/m/4",
-                fromAddress = null,
-                subject = null,
-                expiryEpochMs = null,
-                sizeBytes = null,
-                subscriptionId = -1,
-                status = MmsPendingStatus.PENDING,
-                receivedAtEpochMs = 1L,
-                attemptCount = 0,
-            ),
-        )
+        val repo = FakePendingRepo(samplePending(4).copy(attemptCount = 0))
         val transport = FakeTransport(MmsDownloadResult.Failed("http_500", retryable = true))
-        val useCase = DownloadMmsUseCase(repo, transport, FakeFlags(true), maxAttempts = 2)
+        val useCase = buildUseCase(repo, transport, enabled = true, maxAttempts = 2)
 
         useCase.download(4)
         assertEquals(MmsPendingStatus.PENDING, repo.getById(4)!!.status)
@@ -121,6 +90,95 @@ class DownloadMmsUseCaseTest {
         useCase.download(4)
         assertEquals(MmsPendingStatus.FAILED, repo.getById(4)!!.status)
         assertEquals(2, repo.getById(4)!!.attemptCount)
+    }
+
+    @Test
+    fun successfulDownloadIngestsMessage() = runBlocking {
+        val repo = FakePendingRepo(samplePending(5))
+        val pdu = "text/plainhello MMS".toByteArray()
+        val transport = FakeTransport(MmsDownloadResult.Ok(pdu, "/tmp/rc.bin"))
+        val messages = FakeMessageRepo()
+        val useCase = buildUseCase(repo, transport, enabled = true, messages = messages)
+
+        val r = useCase.download(5)
+        assertTrue(r is MmsDownloadResult.Ok)
+        assertEquals(1, messages.inboundMms.size)
+        assertEquals(MmsPendingStatus.DOWNLOADED, repo.getById(5)!!.status)
+        assertTrue(repo.getById(5)!!.messageId != null)
+    }
+
+    private fun samplePending(id: Long) = MmsPending(
+        id = id,
+        transactionId = "t$id",
+        contentLocation = "http://mmsc.example/m/$id",
+        fromAddress = "+15551212",
+        subject = null,
+        expiryEpochMs = null,
+        sizeBytes = null,
+        subscriptionId = 1,
+        status = MmsPendingStatus.PENDING,
+        receivedAtEpochMs = 1_700_000_000_000L,
+    )
+
+    private fun buildUseCase(
+        repo: FakePendingRepo,
+        transport: FakeTransport,
+        enabled: Boolean,
+        maxAttempts: Int = 5,
+        messages: FakeMessageRepo = FakeMessageRepo(),
+    ): DownloadMmsUseCase {
+        val ingest = IngestDownloadedMmsUseCase(
+            pendingRepository = repo,
+            messageRepository = messages,
+            pduParser = object : MmsPduParser {
+                override fun parseRetrieveConf(bytes: ByteArray) = ParsedRetrieveConf(
+                    fromAddress = "+15551212",
+                    subject = "Hi",
+                    transactionId = "tx",
+                    parts = listOf(
+                        ParsedMmsPart("text/plain", "body.txt", "hello".toByteArray()),
+                    ),
+                )
+            },
+            partFileWriter = object : MmsPartFileWriter {
+                override fun writeParts(parts: List<ParsedMmsPart>) = parts.mapIndexed { i, p ->
+                    AttachmentDraft(i, p.contentType, p.name ?: "p$i", "/tmp/p$i", p.data.size.toLong())
+                }
+            },
+            telephonyMmsWriter = object : TelephonyMmsWriter {
+                override suspend fun insertInbox(
+                    address: String,
+                    subject: String?,
+                    body: String,
+                    timestampMs: Long,
+                    subscriptionId: Int,
+                    parts: List<AttachmentDraft>,
+                ) = MmsProviderInsertResult(100L, 200L, listOf(1L), true)
+            },
+            contactRepository = object : ContactRepository {
+                override suspend fun resolve(address: String): ResolvedContact? = null
+                override fun observeContactLinkage(): Flow<Unit> = flowOf(Unit)
+            },
+            spamClassifier = SpamClassifier(),
+            notifier = object : Notifier {
+                override fun onNewMessage(thread: ThreadSummary, message: Message, folder: Folder) = Unit
+                override fun cancelThread(threadId: Long) = Unit
+            },
+            ackSender = object : MmsAckSender {
+                override suspend fun sendNotifyResp(
+                    contentLocation: String,
+                    transactionId: String,
+                    subscriptionId: Int,
+                ) = true
+            },
+        )
+        return DownloadMmsUseCase(
+            pendingRepository = repo,
+            transport = transport,
+            featureFlags = FakeFlags(enabled),
+            ingestDownloadedMms = ingest,
+            maxAttempts = maxAttempts,
+        )
     }
 
     private class FakeFlags(private val enabled: Boolean) : MmsFeatureFlags {
@@ -166,13 +224,68 @@ class DownloadMmsUseCaseTest {
             detail: String?,
             localPath: String?,
             attempts: Int,
+            messageId: Long?,
         ) {
             store[id] = store.getValue(id).copy(
                 status = status,
                 statusDetail = detail,
                 localPath = localPath,
                 attemptCount = attempts,
+                messageId = messageId ?: store.getValue(id).messageId,
             )
         }
+    }
+
+    private class FakeMessageRepo : MessageRepository {
+        val inboundMms = mutableListOf<InboundMmsDraft>()
+        private var nextId = 1L
+        private val byKey = mutableMapOf<String, Message>()
+
+        override suspend fun findByIdempotencyKey(key: String): Message? = byKey[key]
+        override suspend fun upsertInbound(msg: InboundMessageDraft): Message = error("not used")
+        override suspend fun upsertInboundMms(msg: InboundMmsDraft): Message {
+            inboundMms += msg
+            val m = Message(
+                id = nextId++,
+                threadId = 9L,
+                providerMmsId = msg.providerMmsId,
+                idempotencyKey = msg.idempotencyKey,
+                type = MessageType.MMS,
+                direction = Direction.IN,
+                senderAddress = msg.senderAddress,
+                body = msg.body,
+                subject = msg.subject,
+                timestamp = msg.timestamp,
+                status = MessageStatus.RECEIVED,
+            )
+            byKey[msg.idempotencyKey] = m
+            return m
+        }
+        override suspend fun upsertOutbound(msg: OutboundMessageDraft): Message = error("not used")
+        override fun observeAttachmentsForThread(threadId: Long): Flow<List<Attachment>> = flowOf(emptyList())
+        override suspend fun listAttachments(messageId: Long): List<Attachment> = emptyList()
+        override suspend fun markRead(threadId: Long, read: Boolean) = Unit
+        override suspend fun markMessageRead(messageId: Long, read: Boolean) = Unit
+        override suspend fun deleteMessage(messageId: Long) = Unit
+        override suspend fun deleteThread(threadId: Long) = Unit
+        override suspend fun setFolderOverride(threadId: Long, folder: Folder?) = Unit
+        override suspend fun recomputeThreadFolder(threadId: Long) = Unit
+        override fun observeThreads(folder: Folder): Flow<List<ThreadSummary>> = flowOf(emptyList())
+        override fun observeMessages(threadId: Long): Flow<List<Message>> = flowOf(emptyList())
+        override suspend fun getThread(threadId: Long): ThreadSummary? =
+            ThreadSummary(id = threadId, normalizedAddressKey = "k", folder = Folder.INBOX)
+        override suspend fun getThreadByAddressKey(normalizedAddressKey: String): ThreadSummary? = null
+        override suspend fun getMessage(messageId: Long): Message? = byKey.values.find { it.id == messageId }
+        override suspend fun listMessagesForThread(threadId: Long): List<Message> = emptyList()
+        override suspend fun linkContact(
+            threadId: Long,
+            address: String,
+            contactId: Long?,
+            displayName: String?,
+            photoUri: String?,
+        ) = Unit
+        override suspend fun importHistoryBatch(rows: List<com.srwalter.sms.domain.ports.HistoryImportRow>): Int = 0
+        override suspend fun rekeyAndMergeDuplicateThreads(): Int = 0
+        override suspend fun refreshContactLinks(resolve: suspend (String) -> ResolvedContact?): Int = 0
     }
 }

@@ -1,9 +1,11 @@
 package com.srwalter.sms.data
 
+import com.srwalter.sms.data.db.AttachmentEntity
 import com.srwalter.sms.data.db.MessageEntity
 import com.srwalter.sms.data.db.SpamRuleEntity
 import com.srwalter.sms.data.db.ThreadEntity
 import com.srwalter.sms.data.db.ThreadParticipantEntity
+import com.srwalter.sms.model.Attachment
 import com.srwalter.sms.model.Direction
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.MatchTarget
@@ -56,6 +58,17 @@ fun ThreadParticipantEntity.toModel(): Participant = Participant(
     address = address,
     contactId = contact_id,
     displayName = display_name_cache,
+)
+
+fun AttachmentEntity.toModel(): Attachment = Attachment(
+    id = id,
+    messageId = message_id,
+    partIndex = part_index,
+    contentType = content_type,
+    fileName = file_name,
+    localPath = local_path,
+    sizeBytes = size_bytes,
+    providerPartId = provider_part_id,
 )
 
 fun SpamRuleEntity.toModel(): SpamRule = SpamRule(
