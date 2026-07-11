@@ -16,6 +16,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -301,13 +302,16 @@ fun ThreadDetailScreen(
                     Text(thread?.displayName?.ifBlank { thread?.normalizedAddressKey } ?: "Thread")
                 },
                 navigationIcon = {
-                    IconButton(
+                    FilledTonalIconButton(
                         onClick = onBack,
-                        modifier = Modifier.testTag("thread_back"),
+                        modifier = Modifier
+                            .padding(start = 4.dp)
+                            .testTag("thread_back"),
                     ) {
                         Text(
                             text = "\u2190", // ←
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                     }
                 },
