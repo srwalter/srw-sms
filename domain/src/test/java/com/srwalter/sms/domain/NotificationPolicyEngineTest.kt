@@ -11,6 +11,15 @@ import org.junit.Test
 class NotificationPolicyEngineTest {
 
     @Test
+    fun everyFolderAlertsWhenNotMuted() = runBlocking {
+        val engine = NotificationPolicyEngine(InMemoryRateLimitStore(), FakeElapsedClock())
+        for (folder in Folder.entries) {
+            val d = engine.decide(folder, threadId = 1, mutedUntilEpochMillis = null, nowWallClockMillis = 0)
+            assertTrue("expected alert for $folder", d.showAlert)
+        }
+    }
+
+    @Test
     fun contactsAlwaysAlertWhenEnabled() = runBlocking {
         val clock = FakeElapsedClock(1_000)
         val store = InMemoryRateLimitStore()
@@ -21,10 +30,27 @@ class NotificationPolicyEngineTest {
     }
 
     @Test
-    fun inboxRateLimitedAfterFirst() = runBlocking {
+    fun inboxNotRateLimitedInInterimDefaults() = runBlocking {
         val clock = FakeElapsedClock(0)
         val store = InMemoryRateLimitStore()
         val engine = NotificationPolicyEngine(store, clock)
+        val first = engine.decide(Folder.INBOX, 1, null, 0)
+        assertTrue(first.showAlert)
+        clock.advance(1_000)
+        val second = engine.decide(Folder.INBOX, 2, null, 0)
+        assertTrue(second.showAlert)
+        assertEquals("no_rate_limit", second.reason)
+    }
+
+    @Test
+    fun plannedInboxRateLimitStillWorksWhenConfigured() = runBlocking {
+        val clock = FakeElapsedClock(0)
+        val store = InMemoryRateLimitStore()
+        val engine = NotificationPolicyEngine(
+            store,
+            clock,
+            configs = NotificationPolicyEngine.plannedConfigs(),
+        )
         val first = engine.decide(Folder.INBOX, 1, null, 0)
         assertTrue(first.showAlert)
         clock.advance(1_000)
@@ -38,11 +64,10 @@ class NotificationPolicyEngineTest {
     }
 
     @Test
-    fun spamDisabled() = runBlocking {
+    fun spamEnabledInInterimDefaults() = runBlocking {
         val engine = NotificationPolicyEngine(InMemoryRateLimitStore(), FakeElapsedClock())
         val d = engine.decide(Folder.SPAM, 1, null, 0)
-        assertFalse(d.showAlert)
-        assertEquals("folder_disabled", d.reason)
+        assertTrue(d.showAlert)
     }
 
     @Test

@@ -143,9 +143,10 @@ class SystemNotifier(
                 },
             )
         }
-        ch(CHANNEL_CONTACTS, "Contacts", NotificationManager.IMPORTANCE_HIGH)
+ch(CHANNEL_CONTACTS, "Contacts", NotificationManager.IMPORTANCE_HIGH)
         ch(CHANNEL_INBOX, "Inbox", NotificationManager.IMPORTANCE_DEFAULT)
-        ch(CHANNEL_SPAM, "Spam", NotificationManager.IMPORTANCE_NONE)
+        // LOW (not NONE) so spam still posts while interim "always notify" is on
+        ch(CHANNEL_SPAM, "Spam", NotificationManager.IMPORTANCE_LOW)
         ch(CHANNEL_SUMMARY, "Inbox summary", NotificationManager.IMPORTANCE_LOW)
     }
 

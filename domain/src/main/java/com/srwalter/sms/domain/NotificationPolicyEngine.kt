@@ -104,6 +104,11 @@ class NotificationPolicyEngine(
     companion object {
         const val SIX_HOURS_MS: Long = 6L * 60L * 60L * 1000L
 
+        /**
+         * Interim defaults: **every new message notifies** (all folders, no rate limit).
+         * Per-folder rate limits (e.g. Inbox 6h) and spam-off remain implemented in
+         * [decide] / [plannedConfigs] for a later PR — not applied yet.
+         */
         fun defaultConfigs(): Map<Folder, FolderNotificationConfig> = mapOf(
             Folder.CONTACTS to FolderNotificationConfig(
                 folder = Folder.CONTACTS,
@@ -118,22 +123,35 @@ class NotificationPolicyEngine(
             Folder.INBOX to FolderNotificationConfig(
                 folder = Folder.INBOX,
                 enabled = true,
-                minIntervalMs = SIX_HOURS_MS,
+                minIntervalMs = 0L, // was SIX_HOURS_MS — re-enable via plannedConfigs later
                 rateLimitScope = RateScope.GLOBAL_FOLDER,
                 summaryOnSuppress = true,
                 channelId = "messages_inbox",
                 importance = NotificationImportance.DEFAULT,
-                useConversationStyle = false,
+                useConversationStyle = true,
             ),
             Folder.SPAM to FolderNotificationConfig(
                 folder = Folder.SPAM,
-                enabled = false,
+                enabled = true, // was false — still notify for now
                 minIntervalMs = 0L,
                 rateLimitScope = RateScope.GLOBAL_FOLDER,
                 summaryOnSuppress = false,
                 channelId = "messages_spam",
-                importance = NotificationImportance.NONE,
+                importance = NotificationImportance.LOW,
                 useConversationStyle = false,
+            ),
+        )
+
+        /** Target production policy (not wired yet). */
+        fun plannedConfigs(): Map<Folder, FolderNotificationConfig> = mapOf(
+            Folder.CONTACTS to defaultConfigs().getValue(Folder.CONTACTS),
+            Folder.INBOX to defaultConfigs().getValue(Folder.INBOX).copy(
+                minIntervalMs = SIX_HOURS_MS,
+                useConversationStyle = false,
+            ),
+            Folder.SPAM to defaultConfigs().getValue(Folder.SPAM).copy(
+                enabled = false,
+                importance = NotificationImportance.NONE,
             ),
         )
     }
