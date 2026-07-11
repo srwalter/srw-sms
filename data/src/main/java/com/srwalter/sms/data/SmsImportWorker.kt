@@ -9,14 +9,22 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.srwalter.sms.domain.Idempotency
+import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
+import com.srwalter.sms.domain.ports.ResolvedContact
 import com.srwalter.sms.model.InboundMessageDraft
+import com.srwalter.sms.model.Message
+import com.srwalter.sms.model.MessageStatus
+import com.srwalter.sms.model.OutboundMessageDraft
+
 /**
  * Single-flight SMS history import from system provider.
+ * Resolves contacts so conversation titles use display names when available.
  */
 class SmsImportHelper(
     private val context: Context,
     private val messageRepository: MessageRepository,
+    private val contactRepository: ContactRepository,
     private val gates: ProviderWriteGates,
     private val appMetaKey: String = "sms_import_watermark",
 ) {
@@ -29,6 +37,8 @@ class SmsImportHelper(
         }
         db.appMetaDao().put(com.srwalter.sms.data.db.AppMetaEntity("sms_import_running", "1"))
         var count = 0
+        // Cache lookups: many messages share the same address
+        val contactCache = mutableMapOf<String, ResolvedContact?>()
         try {
             val watermark = db.appMetaDao().get(appMetaKey)?.toLongOrNull() ?: 0L
             val cursor = context.contentResolver.query(
@@ -75,7 +85,7 @@ class SmsImportHelper(
                         format = "import",
                     )
                     if (messageRepository.findByIdempotencyKey(key) != null) continue
-                    if (type == Telephony.Sms.MESSAGE_TYPE_INBOX) {
+                    val message: Message = if (type == Telephony.Sms.MESSAGE_TYPE_INBOX) {
                         messageRepository.upsertInbound(
                             InboundMessageDraft(
                                 idempotencyKey = key,
@@ -92,7 +102,7 @@ class SmsImportHelper(
                         )
                     } else {
                         messageRepository.upsertOutbound(
-                            com.srwalter.sms.model.OutboundMessageDraft(
+                            OutboundMessageDraft(
                                 idempotencyKey = key,
                                 address = address,
                                 body = body,
@@ -100,10 +110,11 @@ class SmsImportHelper(
                                 subscriptionId = subId,
                                 providerSmsId = providerId,
                                 providerThreadId = threadId,
-                                status = com.srwalter.sms.model.MessageStatus.SENT,
+                                status = MessageStatus.SENT,
                             ),
                         )
                     }
+                    applyContactTitle(address, message.threadId, contactCache)
                     count++
                 }
             }
@@ -115,6 +126,30 @@ class SmsImportHelper(
             db.appMetaDao().put(com.srwalter.sms.data.db.AppMetaEntity("sms_import_running", "0"))
         }
         return count
+    }
+
+    private suspend fun applyContactTitle(
+        address: String,
+        roomThreadId: Long,
+        cache: MutableMap<String, ResolvedContact?>,
+    ) {
+        if (address.isBlank()) return
+        val contact = cache.getOrPut(address) {
+            try {
+                contactRepository.resolve(address)
+            } catch (t: Throwable) {
+                Log.w(TAG, "contact resolve failed for $address", t)
+                null
+            }
+        } ?: return
+        val title = contact.displayName?.takeIf { it.isNotBlank() } ?: return
+        messageRepository.linkContact(
+            threadId = roomThreadId,
+            address = address,
+            contactId = contact.contactId,
+            displayName = title,
+            photoUri = contact.photoUri,
+        )
     }
 
     companion object {

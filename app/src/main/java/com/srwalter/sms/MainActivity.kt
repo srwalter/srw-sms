@@ -21,6 +21,7 @@ import com.srwalter.sms.data.ImportDepsHolder
 import com.srwalter.sms.data.ProviderWriteGates
 import com.srwalter.sms.data.SmsImportHelper
 import com.srwalter.sms.data.db.SrwSmsDatabase
+import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.SmsRoleController
 import com.srwalter.sms.ui.DefaultSmsOnboarding
@@ -34,13 +35,14 @@ class MainActivity : ComponentActivity() {
 
     @Inject lateinit var smsRoleController: SmsRoleController
     @Inject lateinit var messageRepository: MessageRepository
+    @Inject lateinit var contactRepository: ContactRepository
     @Inject lateinit var db: SrwSmsDatabase
     @Inject lateinit var gates: ProviderWriteGates
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ImportDepsHolder.deps = ImportDeps(
-            helper = SmsImportHelper(this, messageRepository, gates),
+            helper = SmsImportHelper(this, messageRepository, contactRepository, gates),
             db = db,
         )
         enableEdgeToEdge()
