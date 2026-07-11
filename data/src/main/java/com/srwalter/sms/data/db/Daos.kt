@@ -1,0 +1,174 @@
+package com.srwalter.sms.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ThreadDao {
+    @Query("SELECT * FROM threads WHERE folder = :folder ORDER BY last_message_timestamp DESC")
+    fun observeByFolder(folder: String): Flow<List<ThreadEntity>>
+
+    @Query("SELECT * FROM threads WHERE id = :id")
+    suspend fun getById(id: Long): ThreadEntity?
+
+    @Query("SELECT * FROM threads WHERE normalized_address_key = :key LIMIT 1")
+    suspend fun getByAddressKey(key: String): ThreadEntity?
+
+    @Query("SELECT * FROM threads WHERE provider_thread_id = :providerId LIMIT 1")
+    suspend fun getByProviderThreadId(providerId: Long): ThreadEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(thread: ThreadEntity): Long
+
+    @Update
+    suspend fun update(thread: ThreadEntity)
+
+    @Query("DELETE FROM threads WHERE id = :id")
+    suspend fun delete(id: Long)
+}
+
+@Dao
+interface ParticipantDao {
+    @Query("SELECT * FROM thread_participants WHERE thread_id = :threadId")
+    suspend fun forThread(threadId: Long): List<ThreadParticipantEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(participant: ThreadParticipantEntity)
+
+    @Query("DELETE FROM thread_participants WHERE thread_id = :threadId")
+    suspend fun clearThread(threadId: Long)
+}
+
+@Dao
+interface MessageDao {
+    @Query("SELECT * FROM messages WHERE thread_id = :threadId ORDER BY timestamp ASC")
+    fun observeForThread(threadId: Long): Flow<List<MessageEntity>>
+
+    @Query("SELECT * FROM messages WHERE thread_id = :threadId ORDER BY timestamp ASC")
+    suspend fun listForThread(threadId: Long): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE idempotency_key = :key LIMIT 1")
+    suspend fun findByIdempotencyKey(key: String): MessageEntity?
+
+    @Query("SELECT * FROM messages WHERE id = :id")
+    suspend fun getById(id: Long): MessageEntity?
+
+    @Query("SELECT * FROM messages WHERE provider_sms_id = :providerId LIMIT 1")
+    suspend fun findByProviderSmsId(providerId: Long): MessageEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(message: MessageEntity): Long
+
+    @Update
+    suspend fun update(message: MessageEntity)
+
+    @Query("DELETE FROM messages WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM messages WHERE thread_id = :threadId")
+    suspend fun deleteForThread(threadId: Long)
+
+    @Query("UPDATE messages SET read = :read WHERE thread_id = :threadId")
+    suspend fun markThreadRead(threadId: Long, read: Boolean)
+
+    @Query("SELECT * FROM messages WHERE needs_provider_sync = 1")
+    suspend fun needingProviderSync(): List<MessageEntity>
+}
+
+@Dao
+interface SpamRuleDao {
+    @Query("SELECT * FROM spam_rules ORDER BY order_index ASC")
+    fun observeAll(): Flow<List<SpamRuleEntity>>
+
+    @Query("SELECT * FROM spam_rules WHERE enabled = 1 ORDER BY order_index ASC")
+    suspend fun enabledOrdered(): List<SpamRuleEntity>
+
+    @Query("SELECT * FROM spam_rules ORDER BY order_index ASC")
+    suspend fun allOrdered(): List<SpamRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(rule: SpamRuleEntity): Long
+
+    @Query("DELETE FROM spam_rules WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("UPDATE spam_rules SET order_index = :order WHERE id = :id")
+    suspend fun setOrder(id: Long, order: Int)
+}
+
+@Dao
+interface SelfWriteLogDao {
+    @Insert
+    suspend fun insert(row: SelfWriteLogEntity): Long
+
+    @Query(
+        "SELECT COUNT(*) FROM self_write_log WHERE provider_id = :providerId AND created_elapsed > :minElapsed",
+    )
+    suspend fun countRecent(providerId: Long, minElapsed: Long): Int
+
+    @Query("DELETE FROM self_write_log WHERE created_elapsed < :beforeElapsed")
+    suspend fun purgeOlderThan(beforeElapsed: Long)
+}
+
+@Dao
+interface PendingDeleteDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(row: PendingProviderDeleteEntity)
+
+    @Query("SELECT * FROM pending_provider_delete WHERE provider_id = :id")
+    suspend fun get(id: Long): PendingProviderDeleteEntity?
+
+    @Query("SELECT COUNT(*) FROM pending_provider_delete WHERE provider_id = :id")
+    suspend fun contains(id: Long): Int
+
+    @Query("DELETE FROM pending_provider_delete WHERE provider_id = :id")
+    suspend fun remove(id: Long)
+
+    @Query("SELECT * FROM pending_provider_delete")
+    suspend fun all(): List<PendingProviderDeleteEntity>
+}
+
+@Dao
+interface PendingReconcileDao {
+    @Insert
+    suspend fun insert(row: PendingReconcileEntity): Long
+
+    @Query("SELECT * FROM pending_reconcile ORDER BY enqueued_at ASC")
+    suspend fun all(): List<PendingReconcileEntity>
+
+    @Query("DELETE FROM pending_reconcile WHERE id = :id")
+    suspend fun delete(id: Long)
+}
+
+@Dao
+interface RateStateDao {
+    @Query("SELECT * FROM notification_rate_state WHERE rate_key = :key")
+    suspend fun get(key: String): NotificationRateStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(row: NotificationRateStateEntity)
+
+    @Transaction
+    suspend fun tryAcquire(key: String, minIntervalMs: Long, nowElapsedMs: Long): Boolean {
+        val existing = get(key)
+        if (existing != null && nowElapsedMs - existing.last_alert_elapsed_ms < minIntervalMs) {
+            return false
+        }
+        upsert(NotificationRateStateEntity(key, nowElapsedMs))
+        return true
+    }
+}
+
+@Dao
+interface AppMetaDao {
+    @Query("SELECT value FROM app_meta WHERE `key` = :key")
+    suspend fun get(key: String): String?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun put(row: AppMetaEntity)
+}
