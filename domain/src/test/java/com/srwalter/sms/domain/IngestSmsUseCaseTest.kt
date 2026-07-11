@@ -174,4 +174,13 @@ private class FakeMessageRepo : MessageRepository {
 
     override suspend fun getMessage(messageId: Long) = null
     override suspend fun listMessagesForThread(threadId: Long) = emptyList<Message>()
+    override suspend fun linkContact(
+        threadId: Long,
+        address: String,
+        contactId: Long?,
+        displayName: String?,
+        photoUri: String?,
+    ) {
+        if (contactId != null) nextFolder = Folder.CONTACTS
+    }
 }

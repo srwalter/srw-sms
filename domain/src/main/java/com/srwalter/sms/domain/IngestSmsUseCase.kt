@@ -85,11 +85,15 @@ class IngestSmsUseCase(
 
         val message = messageRepository.upsertInbound(draft)
 
-        // Update participant contact linkage if resolved
         if (contact != null) {
-            // recompute after contact is known — MessageRepository.upsertInbound may not
-            // have contactId yet; set override path via recompute with participant update
-            // is handled by ContactRepository + later refresh. For v1, apply sticky folder:
+            messageRepository.linkContact(
+                threadId = message.threadId,
+                address = parsed.address,
+                contactId = contact.contactId,
+                displayName = contact.displayName,
+                photoUri = contact.photoUri,
+            )
+        } else {
             messageRepository.recomputeThreadFolder(message.threadId)
         }
 

@@ -34,6 +34,14 @@ interface MessageRepository {
     suspend fun getMessage(messageId: Long): Message?
 
     suspend fun listMessagesForThread(threadId: Long): List<Message>
+
+    suspend fun linkContact(
+        threadId: Long,
+        address: String,
+        contactId: Long?,
+        displayName: String?,
+        photoUri: String? = null,
+    )
 }
 
 interface SpamRuleRepository {

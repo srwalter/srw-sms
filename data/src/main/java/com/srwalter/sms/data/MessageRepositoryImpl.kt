@@ -166,6 +166,16 @@ class MessageRepositoryImpl(
     override suspend fun listMessagesForThread(threadId: Long): List<Message> =
         messages.listForThread(threadId).map { it.toModel() }
 
+    override suspend fun linkContact(
+        threadId: Long,
+        address: String,
+        contactId: Long?,
+        displayName: String?,
+        photoUri: String?,
+    ) {
+        updateParticipantContact(threadId, address, contactId, displayName, photoUri)
+    }
+
     private suspend fun ensureThread(
         addressKey: String,
         address: String,
@@ -221,5 +231,28 @@ class MessageRepositoryImpl(
             ),
         )
         return id
+    }
+
+    suspend fun updateParticipantContact(
+        threadId: Long,
+        address: String,
+        contactId: Long?,
+        displayName: String?,
+        photoUri: String? = null,
+    ) {
+        participants.upsert(
+            ThreadParticipantEntity(
+                thread_id = threadId,
+                address = PhoneNormalize.normalize(address),
+                contact_id = contactId,
+                display_name_cache = displayName,
+                photo_uri_cache = photoUri,
+            ),
+        )
+        val t = threads.getById(threadId) ?: return
+        if (displayName != null) {
+            threads.update(t.copy(display_name = displayName))
+        }
+        recomputeThreadFolder(threadId)
     }
 }
