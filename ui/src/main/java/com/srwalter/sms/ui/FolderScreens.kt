@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -96,6 +98,7 @@ fun FolderShell(
 ) {
     var folder by remember { mutableStateOf(Folder.INBOX) }
     val threads by viewModel.threads(folder).collectAsState(initial = emptyList())
+    val importProgress by viewModel.importProgress.collectAsState()
     Scaffold(
         topBar = {
             TopAppBar(
@@ -124,11 +127,14 @@ fun FolderShell(
             }
         },
     ) { padding ->
-        if (threads.isEmpty()) {
+        Column(modifier = Modifier.padding(padding).fillMaxSize()) {
+            if (importProgress.isRunning) {
+                ImportProgressBanner(progress = importProgress)
+            }
+            if (threads.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
                     .padding(24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -140,10 +146,11 @@ fun FolderShell(
                 )
             }
         } else {
-            LazyColumn(modifier = Modifier.padding(padding).testTag("thread_list")) {
+            LazyColumn(modifier = Modifier.weight(1f).testTag("thread_list")) {
                 items(threads, key = { it.id }) { t ->
                     ThreadRow(t, onClick = { onOpenThread(t.id) })
                 }
+            }
             }
         }
     }
@@ -314,3 +321,53 @@ fun SpamRulesScreen(viewModel: MessagingViewModel, onBack: () -> Unit) {
         }
     }
 }
+
+@Composable
+fun ImportProgressBanner(
+    progress: com.srwalter.sms.common.ImportProgress,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("import_progress"),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            val total = progress.total
+            Text(
+                text = if (total != null && total > 0) {
+                    "Importing messages… ${progress.processed} / $total"
+                } else {
+                    "Importing messages… ${progress.imported} imported"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            val fraction = progress.fraction
+            if (fraction != null) {
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                )
+            }
+            if (progress.imported > 0) {
+                Text(
+                    text = "${progress.imported} new messages",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+    }
+}
+

@@ -2,6 +2,8 @@ package com.srwalter.sms.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.srwalter.sms.common.ImportProgress
+import com.srwalter.sms.common.ImportProgressStore
 import com.srwalter.sms.domain.Idempotency
 import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.MessageRepository
@@ -44,6 +46,9 @@ class MessagingViewModel @Inject constructor(
 
     val spamRules: StateFlow<List<SpamRule>> = spamRuleRepository.observeRules()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val importProgress: StateFlow<ImportProgress> = ImportProgressStore.progress
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ImportProgress())
 
     fun threads(folder: Folder): Flow<List<ThreadSummary>> =
         messageRepository.observeThreads(folder)

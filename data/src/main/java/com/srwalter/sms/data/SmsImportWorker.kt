@@ -8,6 +8,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.srwalter.sms.common.ImportProgressStore
 import com.srwalter.sms.domain.Idempotency
 import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
@@ -37,6 +38,7 @@ class SmsImportHelper(
         }
         db.appMetaDao().put(com.srwalter.sms.data.db.AppMetaEntity("sms_import_running", "1"))
         var count = 0
+        var processed = 0
         // Cache lookups: many messages share the same address
         val contactCache = mutableMapOf<String, ResolvedContact?>()
         try {
@@ -56,13 +58,24 @@ class SmsImportHelper(
                 "${Telephony.Sms.DATE} > ?",
                 arrayOf(watermark.toString()),
                 "${Telephony.Sms.DATE} ASC",
-            ) ?: return 0
+            )
+            if (cursor == null) {
+                ImportProgressStore.finish(0)
+                return 0
+            }
+
+            val total = cursor.count.coerceAtLeast(0)
+            ImportProgressStore.start(total = total)
 
             var maxDate = watermark
             cursor.use {
                 while (it.moveToNext()) {
+                    processed++
                     val providerId = it.getLong(0)
-                    if (gates.shouldSkipProviderId(providerId)) continue
+                    if (gates.shouldSkipProviderId(providerId)) {
+                        maybePublishProgress(processed, count, total)
+                        continue
+                    }
                     val address = it.getString(1).orEmpty()
                     val body = it.getString(2).orEmpty()
                     val date = it.getLong(3)
@@ -73,6 +86,7 @@ class SmsImportHelper(
                     if (type != Telephony.Sms.MESSAGE_TYPE_INBOX &&
                         type != Telephony.Sms.MESSAGE_TYPE_SENT
                     ) {
+                        maybePublishProgress(processed, count, total)
                         continue
                     }
                     val key = Idempotency.smsKey(
@@ -84,7 +98,10 @@ class SmsImportHelper(
                         pduBlobSha256OrEmpty = "import:$providerId",
                         format = "import",
                     )
-                    if (messageRepository.findByIdempotencyKey(key) != null) continue
+                    if (messageRepository.findByIdempotencyKey(key) != null) {
+                        maybePublishProgress(processed, count, total)
+                        continue
+                    }
                     val message: Message = if (type == Telephony.Sms.MESSAGE_TYPE_INBOX) {
                         messageRepository.upsertInbound(
                             InboundMessageDraft(
@@ -116,16 +133,28 @@ class SmsImportHelper(
                     }
                     applyContactTitle(address, message.threadId, contactCache)
                     count++
+                    maybePublishProgress(processed, count, total)
                 }
             }
             db.appMetaDao().put(
                 com.srwalter.sms.data.db.AppMetaEntity(appMetaKey, maxDate.toString()),
             )
             Log.i(TAG, "imported $count messages watermark=$maxDate")
+        } catch (t: Throwable) {
+            Log.e(TAG, "import failed", t)
+            throw t
         } finally {
             db.appMetaDao().put(com.srwalter.sms.data.db.AppMetaEntity("sms_import_running", "0"))
+            ImportProgressStore.finish(imported = count)
         }
         return count
+    }
+
+    private fun maybePublishProgress(processed: Int, imported: Int, total: Int) {
+        // Throttle UI updates: every row for small sets, every 10 for large
+        if (total <= 50 || processed % 10 == 0 || processed >= total) {
+            ImportProgressStore.update(processed = processed, imported = imported, total = total)
+        }
     }
 
     private suspend fun applyContactTitle(
