@@ -138,6 +138,17 @@ data class NotificationRateStateEntity(
     val last_alert_elapsed_ms: Long,
 )
 
+@Entity(tableName = "notification_folder_prefs")
+data class NotificationFolderPrefsEntity(
+    @PrimaryKey val folder: String,
+    val enabled: Boolean,
+    val min_interval_ms: Long,
+    val rate_limit_scope: String,
+    val summary_on_suppress: Boolean,
+    val importance: String,
+    val use_conversation_style: Boolean,
+)
+
 @Entity(tableName = "app_meta")
 data class AppMetaEntity(
     @PrimaryKey val key: String,

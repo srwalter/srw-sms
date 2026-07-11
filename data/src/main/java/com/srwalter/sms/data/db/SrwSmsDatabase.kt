@@ -14,10 +14,11 @@ import androidx.room.RoomDatabase
         SelfWriteLogEntity::class,
         PendingProviderDeleteEntity::class,
         PendingReconcileEntity::class,
-        NotificationRateStateEntity::class,
+NotificationRateStateEntity::class,
+        NotificationFolderPrefsEntity::class,
         AppMetaEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class SrwSmsDatabase : RoomDatabase() {
@@ -29,6 +30,7 @@ abstract class SrwSmsDatabase : RoomDatabase() {
     abstract fun pendingDeleteDao(): PendingDeleteDao
     abstract fun pendingReconcileDao(): PendingReconcileDao
     abstract fun rateStateDao(): RateStateDao
+    abstract fun notificationFolderPrefsDao(): NotificationFolderPrefsDao
     abstract fun appMetaDao(): AppMetaDao
 
     companion object {

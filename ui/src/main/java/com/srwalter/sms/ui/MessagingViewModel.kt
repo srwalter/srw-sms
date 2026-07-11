@@ -5,10 +5,13 @@ import androidx.lifecycle.viewModelScope
 import com.srwalter.sms.common.ImportDefaults
 import com.srwalter.sms.common.ImportProgress
 import com.srwalter.sms.common.ImportProgressStore
+import com.srwalter.sms.domain.FolderNotificationConfig
 import com.srwalter.sms.domain.Idempotency
 import com.srwalter.sms.domain.MarkReadUseCase
+import com.srwalter.sms.domain.NotificationPolicyEngine
 import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.MessageRepository
+import com.srwalter.sms.domain.ports.NotificationPrefsRepository
 import com.srwalter.sms.domain.ports.SaveRuleResult
 import com.srwalter.sms.domain.ports.SmsRoleController
 import com.srwalter.sms.domain.ports.SpamRuleRepository
@@ -52,6 +55,8 @@ class MessagingViewModel @Inject constructor(
     private val markReadUseCase: MarkReadUseCase,
     private val smsRoleController: SmsRoleController,
     private val spamReclassifyGateway: Provider<SpamReclassifyGateway>,
+    private val notificationPrefsRepository: NotificationPrefsRepository,
+    private val notificationPolicyEngine: NotificationPolicyEngine,
 ) : ViewModel() {
 
     val spamRules: StateFlow<List<SpamRule>> = spamRuleRepository.observeRules()
@@ -59,6 +64,14 @@ class MessagingViewModel @Inject constructor(
 
     val importProgress: StateFlow<ImportProgress> = ImportProgressStore.progress
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ImportProgress())
+
+    val notificationConfigs: StateFlow<Map<Folder, FolderNotificationConfig>> =
+        notificationPrefsRepository.observeConfigs()
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5_000),
+                NotificationPolicyEngine.defaultConfigs(),
+            )
 
     /** Unread inbound message totals per folder (for tab badges). */
     val folderUnreadCounts: StateFlow<Map<Folder, Int>> = combine(
@@ -302,4 +315,11 @@ class MessagingViewModel @Inject constructor(
         importRunning = importProgress.value.isRunning,
         lastImportCount = importProgress.value.imported,
     )
+
+    fun updateNotificationConfig(config: FolderNotificationConfig) {
+        viewModelScope.launch {
+            notificationPrefsRepository.saveFolder(config)
+            notificationPolicyEngine.updateFolder(config)
+        }
+    }
 }

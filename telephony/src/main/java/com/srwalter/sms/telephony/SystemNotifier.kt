@@ -145,7 +145,7 @@ class SystemNotifier(
         }
 ch(CHANNEL_CONTACTS, "Contacts", NotificationManager.IMPORTANCE_HIGH)
         ch(CHANNEL_INBOX, "Inbox", NotificationManager.IMPORTANCE_DEFAULT)
-        // LOW (not NONE) so spam still posts while interim "always notify" is on
+        // Channel exists even when folder notifications are disabled in prefs
         ch(CHANNEL_SPAM, "Spam", NotificationManager.IMPORTANCE_LOW)
         ch(CHANNEL_SUMMARY, "Inbox summary", NotificationManager.IMPORTANCE_LOW)
     }

@@ -8,12 +8,13 @@ import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.Notifier
+import com.srwalter.sms.MainActivity
+import com.srwalter.sms.domain.MarkReadUseCase
+import com.srwalter.sms.domain.ports.NotificationPrefsRepository
 import com.srwalter.sms.domain.ports.RateLimitStore
 import com.srwalter.sms.domain.ports.SmsRoleController
 import com.srwalter.sms.domain.ports.SpamRuleRepository
 import com.srwalter.sms.domain.ports.TelephonySmsWriter
-import com.srwalter.sms.MainActivity
-import com.srwalter.sms.domain.MarkReadUseCase
 import com.srwalter.sms.telephony.ContactRepositoryImpl
 import com.srwalter.sms.telephony.SmsRoleControllerImpl
 import com.srwalter.sms.telephony.SmsSender
@@ -53,8 +54,16 @@ object TelephonyModule {
 
     @Provides
     @Singleton
-    fun provideNotificationPolicyEngine(rateLimitStore: RateLimitStore): NotificationPolicyEngine =
-        NotificationPolicyEngine(rateLimitStore)
+    fun provideNotificationPolicyEngine(
+        rateLimitStore: RateLimitStore,
+        prefs: NotificationPrefsRepository,
+    ): NotificationPolicyEngine {
+        val engine = NotificationPolicyEngine(rateLimitStore)
+        runBlocking {
+            engine.replaceConfigs(prefs.getConfigs())
+        }
+        return engine
+    }
 
     @Provides
     @Singleton

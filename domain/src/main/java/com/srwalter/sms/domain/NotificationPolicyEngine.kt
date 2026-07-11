@@ -2,8 +2,9 @@ package com.srwalter.sms.domain
 
 import com.srwalter.sms.common.ElapsedClock
 import com.srwalter.sms.common.SystemElapsedClock
-import com.srwalter.sms.model.Folder
 import com.srwalter.sms.domain.ports.RateLimitStore
+import com.srwalter.sms.model.Folder
+import java.util.concurrent.atomic.AtomicReference
 
 enum class RateScope {
     GLOBAL_FOLDER,
@@ -43,15 +44,29 @@ data class NotificationDecision(
 
 /**
  * Pure policy decision + rate-limit coordination (KD-8).
- * Actual Android notifications are posted by a Notifier adapter on a single-thread dispatcher.
+ * Configs are mutable so settings UI can update live without recreating the engine.
  */
 class NotificationPolicyEngine(
     private val rateLimitStore: RateLimitStore,
     private val clock: ElapsedClock = SystemElapsedClock,
-    private val configs: Map<Folder, FolderNotificationConfig> = defaultConfigs(),
+    initialConfigs: Map<Folder, FolderNotificationConfig> = defaultConfigs(),
 ) {
+    private val configs = AtomicReference(initialConfigs)
+
     fun configFor(folder: Folder): FolderNotificationConfig =
-        configs[folder] ?: defaultConfigs().getValue(folder)
+        configs.get()[folder] ?: defaultConfigs().getValue(folder)
+
+    fun allConfigs(): Map<Folder, FolderNotificationConfig> = configs.get()
+
+    fun replaceConfigs(map: Map<Folder, FolderNotificationConfig>) {
+        configs.set(map.toMap())
+    }
+
+    fun updateFolder(config: FolderNotificationConfig) {
+        configs.updateAndGet { current ->
+            current + (config.folder to config)
+        }
+    }
 
     suspend fun decide(
         folder: Folder,
@@ -102,13 +117,28 @@ class NotificationPolicyEngine(
         }
 
     companion object {
+        const val FIFTEEN_MIN_MS: Long = 15L * 60L * 1000L
+        const val ONE_HOUR_MS: Long = 60L * 60L * 1000L
         const val SIX_HOURS_MS: Long = 6L * 60L * 60L * 1000L
+        const val TWELVE_HOURS_MS: Long = 12L * 60L * 60L * 1000L
+        const val ONE_DAY_MS: Long = 24L * 60L * 60L * 1000L
 
-        /**
-         * Interim defaults: **every new message notifies** (all folders, no rate limit).
-         * Per-folder rate limits (e.g. Inbox 6h) and spam-off remain implemented in
-         * [decide] / [plannedConfigs] for a later PR — not applied yet.
-         */
+        /** User-facing interval presets (label → ms). 0 = every message. */
+        val INTERVAL_PRESETS: List<Pair<String, Long>> = listOf(
+            "Every message" to 0L,
+            "15 minutes" to FIFTEEN_MIN_MS,
+            "1 hour" to ONE_HOUR_MS,
+            "6 hours" to SIX_HOURS_MS,
+            "12 hours" to TWELVE_HOURS_MS,
+            "24 hours" to ONE_DAY_MS,
+        )
+
+        fun channelIdFor(folder: Folder): String = when (folder) {
+            Folder.CONTACTS -> "messages_contacts"
+            Folder.INBOX -> "messages_inbox"
+            Folder.SPAM -> "messages_spam"
+        }
+
         fun defaultConfigs(): Map<Folder, FolderNotificationConfig> = mapOf(
             Folder.CONTACTS to FolderNotificationConfig(
                 folder = Folder.CONTACTS,
@@ -116,44 +146,35 @@ class NotificationPolicyEngine(
                 minIntervalMs = 0L,
                 rateLimitScope = RateScope.PER_THREAD,
                 summaryOnSuppress = false,
-                channelId = "messages_contacts",
+                channelId = channelIdFor(Folder.CONTACTS),
                 importance = NotificationImportance.HIGH,
                 useConversationStyle = true,
             ),
             Folder.INBOX to FolderNotificationConfig(
                 folder = Folder.INBOX,
                 enabled = true,
-                minIntervalMs = 0L, // was SIX_HOURS_MS — re-enable via plannedConfigs later
+                minIntervalMs = SIX_HOURS_MS,
                 rateLimitScope = RateScope.GLOBAL_FOLDER,
                 summaryOnSuppress = true,
-                channelId = "messages_inbox",
+                channelId = channelIdFor(Folder.INBOX),
                 importance = NotificationImportance.DEFAULT,
-                useConversationStyle = true,
+                useConversationStyle = false,
             ),
             Folder.SPAM to FolderNotificationConfig(
                 folder = Folder.SPAM,
-                enabled = true, // was false — still notify for now
+                enabled = false,
                 minIntervalMs = 0L,
                 rateLimitScope = RateScope.GLOBAL_FOLDER,
                 summaryOnSuppress = false,
-                channelId = "messages_spam",
-                importance = NotificationImportance.LOW,
+                channelId = channelIdFor(Folder.SPAM),
+                importance = NotificationImportance.NONE,
                 useConversationStyle = false,
             ),
         )
 
-        /** Target production policy (not wired yet). */
-        fun plannedConfigs(): Map<Folder, FolderNotificationConfig> = mapOf(
-            Folder.CONTACTS to defaultConfigs().getValue(Folder.CONTACTS),
-            Folder.INBOX to defaultConfigs().getValue(Folder.INBOX).copy(
-                minIntervalMs = SIX_HOURS_MS,
-                useConversationStyle = false,
-            ),
-            Folder.SPAM to defaultConfigs().getValue(Folder.SPAM).copy(
-                enabled = false,
-                importance = NotificationImportance.NONE,
-            ),
-        )
+        fun intervalLabel(ms: Long): String =
+            INTERVAL_PRESETS.firstOrNull { it.second == ms }?.first
+                ?: if (ms <= 0L) "Every message" else "${ms / 60_000L} minutes"
     }
 }
 

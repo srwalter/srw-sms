@@ -11,15 +11,6 @@ import org.junit.Test
 class NotificationPolicyEngineTest {
 
     @Test
-    fun everyFolderAlertsWhenNotMuted() = runBlocking {
-        val engine = NotificationPolicyEngine(InMemoryRateLimitStore(), FakeElapsedClock())
-        for (folder in Folder.entries) {
-            val d = engine.decide(folder, threadId = 1, mutedUntilEpochMillis = null, nowWallClockMillis = 0)
-            assertTrue("expected alert for $folder", d.showAlert)
-        }
-    }
-
-    @Test
     fun contactsAlwaysAlertWhenEnabled() = runBlocking {
         val clock = FakeElapsedClock(1_000)
         val store = InMemoryRateLimitStore()
@@ -30,27 +21,10 @@ class NotificationPolicyEngineTest {
     }
 
     @Test
-    fun inboxNotRateLimitedInInterimDefaults() = runBlocking {
+    fun inboxRateLimitedAfterFirst() = runBlocking {
         val clock = FakeElapsedClock(0)
         val store = InMemoryRateLimitStore()
         val engine = NotificationPolicyEngine(store, clock)
-        val first = engine.decide(Folder.INBOX, 1, null, 0)
-        assertTrue(first.showAlert)
-        clock.advance(1_000)
-        val second = engine.decide(Folder.INBOX, 2, null, 0)
-        assertTrue(second.showAlert)
-        assertEquals("no_rate_limit", second.reason)
-    }
-
-    @Test
-    fun plannedInboxRateLimitStillWorksWhenConfigured() = runBlocking {
-        val clock = FakeElapsedClock(0)
-        val store = InMemoryRateLimitStore()
-        val engine = NotificationPolicyEngine(
-            store,
-            clock,
-            configs = NotificationPolicyEngine.plannedConfigs(),
-        )
         val first = engine.decide(Folder.INBOX, 1, null, 0)
         assertTrue(first.showAlert)
         clock.advance(1_000)
@@ -64,8 +38,19 @@ class NotificationPolicyEngineTest {
     }
 
     @Test
-    fun spamEnabledInInterimDefaults() = runBlocking {
+    fun spamDisabledByDefault() = runBlocking {
         val engine = NotificationPolicyEngine(InMemoryRateLimitStore(), FakeElapsedClock())
+        val d = engine.decide(Folder.SPAM, 1, null, 0)
+        assertFalse(d.showAlert)
+        assertEquals("folder_disabled", d.reason)
+    }
+
+    @Test
+    fun updateFolderEnablesSpam() = runBlocking {
+        val engine = NotificationPolicyEngine(InMemoryRateLimitStore(), FakeElapsedClock())
+        engine.updateFolder(
+            engine.configFor(Folder.SPAM).copy(enabled = true, importance = NotificationImportance.LOW),
+        )
         val d = engine.decide(Folder.SPAM, 1, null, 0)
         assertTrue(d.showAlert)
     }
@@ -81,5 +66,20 @@ class NotificationPolicyEngineTest {
         )
         assertFalse(d.showAlert)
         assertEquals("thread_muted", d.reason)
+    }
+
+    @Test
+    fun customIntervalApplies() = runBlocking {
+        val clock = FakeElapsedClock(0)
+        val store = InMemoryRateLimitStore()
+        val engine = NotificationPolicyEngine(store, clock)
+        engine.updateFolder(
+            engine.configFor(Folder.INBOX).copy(minIntervalMs = NotificationPolicyEngine.ONE_HOUR_MS),
+        )
+        assertTrue(engine.decide(Folder.INBOX, 1, null, 0).showAlert)
+        clock.advance(30 * 60 * 1000L)
+        assertFalse(engine.decide(Folder.INBOX, 2, null, 0).showAlert)
+        clock.advance(30 * 60 * 1000L)
+        assertTrue(engine.decide(Folder.INBOX, 3, null, 0).showAlert)
     }
 }

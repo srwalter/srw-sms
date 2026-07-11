@@ -93,8 +93,9 @@ fun SrwSmsAppNav(
                 viewModel = viewModel,
                 onOpenThread = { id -> nav.navigate("thread/$id") },
                 onCompose = { nav.navigate("compose") },
-                onSpamSettings = { nav.navigate("spam_rules") },
+onSpamSettings = { nav.navigate("spam_rules") },
                 onDiagnostics = { nav.navigate("diagnostics") },
+                onNotificationSettings = { nav.navigate("notification_settings") },
             )
         }
         composable(
@@ -123,11 +124,17 @@ fun SrwSmsAppNav(
         composable("spam_rules") {
             SpamRulesScreen(viewModel = viewModel, onBack = { nav.popBackStack() })
         }
-        composable("diagnostics") {
+composable("diagnostics") {
             DiagnosticsScreen(
                 snapshot = viewModel.diagnosticsSnapshot(),
                 onRequestDefaultSms = onRequestDefaultSms,
                 onRequestPermissions = onRequestPermissions,
+                onBack = { nav.popBackStack() },
+            )
+        }
+        composable("notification_settings") {
+            NotificationSettingsScreen(
+                viewModel = viewModel,
                 onBack = { nav.popBackStack() },
             )
         }
@@ -142,6 +149,7 @@ fun FolderShell(
     onCompose: () -> Unit,
     onSpamSettings: () -> Unit,
     onDiagnostics: () -> Unit = {},
+    onNotificationSettings: () -> Unit = {},
 ) {
     var folder by remember { mutableStateOf(Folder.INBOX) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -228,6 +236,14 @@ fun FolderShell(
                                 viewModel.openImportDialog()
                             },
                             modifier = Modifier.testTag("import_history"),
+                        )
+DropdownMenuItem(
+                            text = { Text("Notifications") },
+                            onClick = {
+                                menuExpanded = false
+                                onNotificationSettings()
+                            },
+                            modifier = Modifier.testTag("menu_notifications"),
                         )
                         DropdownMenuItem(
                             text = { Text("Spam rules") },

@@ -207,6 +207,18 @@ interface RateStateDao {
 }
 
 @Dao
+interface NotificationFolderPrefsDao {
+    @Query("SELECT * FROM notification_folder_prefs")
+    fun observeAll(): Flow<List<NotificationFolderPrefsEntity>>
+
+    @Query("SELECT * FROM notification_folder_prefs")
+    suspend fun getAll(): List<NotificationFolderPrefsEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(row: NotificationFolderPrefsEntity)
+}
+
+@Dao
 interface AppMetaDao {
     @Query("SELECT value FROM app_meta WHERE `key` = :key")
     suspend fun get(key: String): String?

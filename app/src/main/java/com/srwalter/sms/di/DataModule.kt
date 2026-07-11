@@ -2,11 +2,13 @@ package com.srwalter.sms.di
 
 import android.content.Context
 import com.srwalter.sms.data.MessageRepositoryImpl
+import com.srwalter.sms.data.NotificationPrefsRepositoryImpl
 import com.srwalter.sms.data.ProviderWriteGates
 import com.srwalter.sms.data.RoomRateLimitStore
 import com.srwalter.sms.data.SpamRuleRepositoryImpl
 import com.srwalter.sms.data.db.SrwSmsDatabase
 import com.srwalter.sms.domain.ports.MessageRepository
+import com.srwalter.sms.domain.ports.NotificationPrefsRepository
 import com.srwalter.sms.domain.ports.RateLimitStore
 import com.srwalter.sms.domain.ports.SpamRuleRepository
 import dagger.Module
@@ -39,6 +41,11 @@ object DataModule {
     @Singleton
     fun provideRateLimitStore(db: SrwSmsDatabase): RateLimitStore =
         RoomRateLimitStore(db)
+
+    @Provides
+    @Singleton
+    fun provideNotificationPrefsRepository(db: SrwSmsDatabase): NotificationPrefsRepository =
+        NotificationPrefsRepositoryImpl(db)
 
     @Provides
     @Singleton

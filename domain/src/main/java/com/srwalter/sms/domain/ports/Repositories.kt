@@ -1,5 +1,6 @@
 package com.srwalter.sms.domain.ports
 
+import com.srwalter.sms.domain.FolderNotificationConfig
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.InboundMessageDraft
 import com.srwalter.sms.model.Message
@@ -173,4 +174,15 @@ interface RateLimitStore {
     suspend fun tryAcquire(key: String, minIntervalMs: Long, nowElapsedMs: Long): Boolean
 
     suspend fun lastAlertElapsed(key: String): Long?
+}
+
+/**
+ * Persisted per-folder notification / rate-limit preferences.
+ */
+interface NotificationPrefsRepository {
+    fun observeConfigs(): Flow<Map<Folder, FolderNotificationConfig>>
+
+    suspend fun getConfigs(): Map<Folder, FolderNotificationConfig>
+
+    suspend fun saveFolder(config: FolderNotificationConfig)
 }
