@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Carrier MMSC content-location URLs are almost always plain HTTP on the MMS APN
+  (often private IPs). Android 9+ blocks cleartext by default — allow it here.
+  Network is used only for MMS (no analytics / third-party hosts).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

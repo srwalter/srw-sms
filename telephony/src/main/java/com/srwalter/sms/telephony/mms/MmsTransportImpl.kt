@@ -99,8 +99,21 @@ class MmsTransportImpl(
             MmsDownloadResult.Ok(bytes, path)
         } catch (t: Throwable) {
             Log.w(TAG, "HTTP download failed", t)
-            MmsDownloadResult.Failed(t.message ?: "http_error", retryable = true)
+            val detail = cleartextHint(t) ?: (t.message ?: "http_error")
+            // Cleartext blocks are config bugs (not retryable until app allows HTTP).
+            val retryable = cleartextHint(t) == null
+            MmsDownloadResult.Failed(detail, retryable = retryable)
         }
+    }
+
+    private fun cleartextHint(t: Throwable): String? {
+        val chain = generateSequence(t) { it.cause }.mapNotNull { it.message }.joinToString(" ")
+        if (chain.contains("Cleartext HTTP traffic", ignoreCase = true) ||
+            chain.contains("CLEARTEXT", ignoreCase = true)
+        ) {
+            return "cleartext_blocked: carrier MMSC uses HTTP; enable networkSecurityConfig cleartext"
+        }
+        return null
     }
 
     private fun maybeAppendTransactionId(url: String, transactionId: String, subscriptionId: Int): String {
