@@ -68,6 +68,8 @@ data class Message(
     /** When set, this row is a reaction attached to [reactionToMessageId], not a normal bubble. */
     val reactionEmoji: String? = null,
     val reactionToMessageId: Long? = null,
+    /** Contact name for the sender (from address book). Null/unset means fall back to [senderAddress]. */
+    val senderDisplayName: String? = null,
 ) {
     val isReaction: Boolean get() = !reactionEmoji.isNullOrBlank()
 }

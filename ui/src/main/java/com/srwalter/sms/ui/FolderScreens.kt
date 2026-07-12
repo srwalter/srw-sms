@@ -932,7 +932,7 @@ fun MessageBubble(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (message.direction.name == "OUT") "You" else message.senderAddress,
+                text = messageSenderLabel(message),
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1022,8 +1022,7 @@ fun MessageBubble(
                     .filterNotNull()
                     .mapNotNull { msg ->
                         msg.reactionEmoji?.let { emoji ->
-                            val name = if (msg.direction.name == "OUT") "You" else msg.senderAddress
-                            ReactionSenderEntry(name, emoji, msg.timestamp)
+                            ReactionSenderEntry(messageSenderLabel(msg), emoji, msg.timestamp)
                         }
                     }
                     .sortedByDescending { it.timestamp }
@@ -1066,6 +1065,14 @@ fun MessageBubble(
             Text("spam", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
         }
     }
+}
+
+/** Resolve the display label for a message sender.
+ * Uses contact name ([senderDisplayName]) when available; falls back to [senderAddress].
+ * Outbound messages always show "You". */
+private fun messageSenderLabel(msg: Message): String {
+    if (msg.direction.name == "OUT") return "You"
+    return msg.senderDisplayName?.takeIf { it.isNotBlank() } ?: msg.senderAddress
 }
 
 /** Entry for a single reaction sender used in the expanded detail panel. */

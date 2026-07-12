@@ -27,6 +27,7 @@ import com.srwalter.sms.model.OutboundMessageDraft
 import com.srwalter.sms.model.OutboundMmsDraft
 import com.srwalter.sms.model.ThreadSummary
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import java.io.File
 
@@ -93,16 +94,21 @@ class MessageRepositoryImpl(
         val existing = messages.findByIdempotencyKey(msg.idempotencyKey)
         if (existing != null) return existing.toModel()
 
-        val snippet = buildString {
-            if (!msg.subject.isNullOrBlank()) append(msg.subject)
-            if (msg.body.isNotBlank()) {
-                if (isNotEmpty()) append(" — ")
-                append(msg.body)
+        // Group RCS reactions often arrive as MMS text parts, not SMS.
+        val reaction = ReactionParser.parse(msg.body)
+        val snippet = when {
+            reaction != null -> "Reacted ${reaction.emoji}"
+            else -> buildString {
+                if (!msg.subject.isNullOrBlank()) append(msg.subject)
+                if (msg.body.isNotBlank()) {
+                    if (isNotEmpty()) append(" — ")
+                    append(msg.body)
+                }
+                if (isEmpty() && msg.attachments.isNotEmpty()) {
+                    append(msg.attachments.first().contentType)
+                }
+                if (isEmpty()) append("MMS")
             }
-            if (isEmpty() && msg.attachments.isNotEmpty()) {
-                append(msg.attachments.first().contentType)
-            }
-            if (isEmpty()) append("MMS")
         }
         val peers = msg.recipients.ifEmpty { listOf(msg.address) }
             .map { PhoneNormalize.normalize(it) }
@@ -122,10 +128,12 @@ class MessageRepositoryImpl(
             direction = Direction.IN,
             body = snippet,
             timestamp = msg.timestamp,
-            isSpam = msg.isSpam,
+            isSpam = msg.isSpam && reaction == null,
             recipients = peers,
         )
         clearArchiveOverride(threadId)
+
+        val targetId = reaction?.let { findReactionTarget(threadId, it.targetBody) }
 
         val entity = MessageEntity(
             thread_id = threadId,
@@ -140,12 +148,14 @@ class MessageRepositoryImpl(
             subscription_id = msg.subscriptionId,
             status = MessageStatus.RECEIVED.name,
             read = false,
-            is_spam = msg.isSpam,
-            spam_matched_rule_id = msg.spamMatchedRuleId,
+            is_spam = msg.isSpam && reaction == null,
+            spam_matched_rule_id = if (reaction == null) msg.spamMatchedRuleId else null,
             needs_provider_sync = msg.needsProviderSync,
+            reaction_emoji = reaction?.emoji,
+            reaction_to_message_id = targetId,
         )
         val id = messages.insert(entity)
-        if (msg.attachments.isNotEmpty()) {
+        if (msg.attachments.isNotEmpty() && reaction == null) {
             attachments.insertAll(
                 msg.attachments.map { a ->
                     AttachmentEntity(
@@ -418,21 +428,19 @@ class MessageRepositoryImpl(
      * Best match for a reaction target: exact body, else contains, newest non-reaction first.
      */
     private suspend fun findReactionTarget(threadId: Long, targetBody: String): Long? {
-        val needle = targetBody.trim()
+        val needle = ReactionParser.normalizeText(targetBody)
         if (needle.isEmpty()) return null
         val candidates = messages.listForThread(threadId)
             .filter { it.reaction_emoji == null }
             .sortedByDescending { it.timestamp }
-        candidates.firstOrNull { it.body.trim() == needle }?.id?.let { return it }
+        fun bodyOf(m: MessageEntity) = ReactionParser.normalizeText(m.body)
+        candidates.firstOrNull { bodyOf(it) == needle }?.id?.let { return it }
         candidates.firstOrNull {
-            it.body.contains(needle, ignoreCase = false) ||
-                needle.contains(it.body.trim()) && it.body.trim().length >= 3
+            val b = bodyOf(it)
+            b.contains(needle) || (needle.contains(b) && b.length >= 3)
         }?.id?.let { return it }
-        // Soft match: ignore quotes/whitespace differences
-        val compact = needle.replace(Regex("\\s+"), " ")
         return candidates.firstOrNull {
-            it.body.trim().replace(Regex("\\s+"), " ")
-                .equals(compact, ignoreCase = true)
+            bodyOf(it).equals(needle, ignoreCase = true)
         }?.id
     }
 
@@ -500,8 +508,51 @@ class MessageRepositoryImpl(
     override fun observeThreads(folder: Folder): Flow<List<ThreadSummary>> =
         threads.observeByFolder(folder.name).map { list -> list.map { it.toModel() } }
 
-    override fun observeMessages(threadId: Long): Flow<List<Message>> =
-        messages.observeForThread(threadId).map { list -> list.map { it.toModel() } }
+    /** Build a map of address → display name from thread participants. */
+    private suspend fun displayNameMap(threadId: Long): Map<String, String> {
+        return participants.forThread(threadId)
+            .filter { !it.display_name_cache.isNullOrBlank() }
+            .associate { it.address to it.display_name_cache!! }
+    }
+
+    /** Enrich [MessageEntity] with sender contact name when available. */
+    private fun MessageEntity.toModel(nameCache: Map<String, String>): Message = Message(
+        id = id,
+        threadId = thread_id,
+        providerSmsId = provider_sms_id,
+        providerMmsId = provider_mms_id,
+        idempotencyKey = idempotency_key,
+        type = com.srwalter.sms.model.MessageType.valueOf(type),
+        direction = Direction.valueOf(direction),
+        senderAddress = sender_address,
+        body = body,
+        subject = subject,
+        timestamp = timestamp,
+        subscriptionId = subscription_id,
+        status = MessageStatus.valueOf(status),
+        read = read,
+        seen = seen,
+        spamMatchedRuleId = spam_matched_rule_id,
+        isSpam = is_spam,
+        needsProviderSync = needs_provider_sync,
+        reactionEmoji = reaction_emoji,
+        reactionToMessageId = reaction_to_message_id,
+        senderDisplayName = nameCache[sender_address],
+    )
+
+    override fun observeMessages(threadId: Long): Flow<List<Message>> {
+        // Participants are loaded once; messages flow updates independently.
+        // We use combine so that when participants change (contact refresh) the map is rebuilt.
+        val participantFlow: Flow<Map<String, String>> = kotlinx.coroutines.flow.flow {
+            emit(displayNameMap(threadId))
+        }
+        return kotlinx.coroutines.flow.combine(
+            messages.observeForThread(threadId),
+            participantFlow,
+        ) { msgEntities, names ->
+            msgEntities.map { it.toModel(names) }
+        }
+    }
 
     override suspend fun getThread(threadId: Long): ThreadSummary? =
         threads.getById(threadId)?.toModel()
@@ -512,8 +563,10 @@ class MessageRepositoryImpl(
     override suspend fun getMessage(messageId: Long): Message? =
         messages.getById(messageId)?.toModel()
 
-    override suspend fun listMessagesForThread(threadId: Long): List<Message> =
-        messages.listForThread(threadId).map { it.toModel() }
+    override suspend fun listMessagesForThread(threadId: Long): List<Message> {
+        val names = displayNameMap(threadId)
+        return messages.listForThread(threadId).map { it.toModel(names) }
+    }
 
     override suspend fun linkContact(
         threadId: Long,
