@@ -110,21 +110,28 @@ class MessagingViewModel @Inject constructor(
     val mmsPendingCount: StateFlow<Int> = mmsPendingRepository.observePendingCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
-    /** Unread inbound message totals per folder (for tab badges). */
+    /** Unread inbound message totals per folder (for tab badges / archive menu). */
     val folderUnreadCounts: StateFlow<Map<Folder, Int>> = combine(
         messageRepository.observeThreads(Folder.INBOX),
         messageRepository.observeThreads(Folder.CONTACTS),
         messageRepository.observeThreads(Folder.SPAM),
-    ) { inbox, contacts, spam ->
+        messageRepository.observeThreads(Folder.ARCHIVE),
+    ) { inbox, contacts, spam, archive ->
         mapOf(
             Folder.INBOX to inbox.sumOf { it.unreadCount },
             Folder.CONTACTS to contacts.sumOf { it.unreadCount },
             Folder.SPAM to spam.sumOf { it.unreadCount },
+            Folder.ARCHIVE to archive.sumOf { it.unreadCount },
         )
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
-        mapOf(Folder.INBOX to 0, Folder.CONTACTS to 0, Folder.SPAM to 0),
+        mapOf(
+            Folder.INBOX to 0,
+            Folder.CONTACTS to 0,
+            Folder.SPAM to 0,
+            Folder.ARCHIVE to 0,
+        ),
     )
 
     private val _showImportDialog = MutableStateFlow(false)
@@ -445,6 +452,19 @@ class MessagingViewModel @Inject constructor(
     fun moveTo(threadId: Long, folder: Folder) {
         viewModelScope.launch {
             messageRepository.setFolderOverride(threadId, folder)
+        }
+    }
+
+    fun archiveThread(threadId: Long) {
+        viewModelScope.launch {
+            messageRepository.setFolderOverride(threadId, Folder.ARCHIVE)
+        }
+    }
+
+    /** Clear archive sticky override and recompute Spam/Contacts/Inbox. */
+    fun unarchiveThread(threadId: Long) {
+        viewModelScope.launch {
+            messageRepository.setFolderOverride(threadId, null)
         }
     }
 

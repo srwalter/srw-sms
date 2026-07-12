@@ -114,4 +114,14 @@ class FolderRouterTest {
         )
         assertEquals(Folder.CONTACTS, folder)
     }
+
+    @Test
+    fun archiveOverride_sticks() {
+        val folder = FolderRouter.recomputeThreadFolder(
+            folderOverride = Folder.ARCHIVE,
+            participants = listOf(Participant("+1", contactId = 9L)),
+            messages = listOf(msg(Direction.IN, isSpam = true, ts = 2)),
+        )
+        assertEquals(Folder.ARCHIVE, folder)
+    }
 }

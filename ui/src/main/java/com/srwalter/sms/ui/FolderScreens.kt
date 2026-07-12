@@ -36,6 +36,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -90,6 +91,8 @@ import com.srwalter.sms.model.Message
 import com.srwalter.sms.model.MessageType
 import com.srwalter.sms.model.ThreadSummary
 import java.io.File
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 fun SrwSmsAppNav(
@@ -233,6 +236,27 @@ fun FolderShell(
                                 .testTag("mark_read"),
                         ) { Text("Mark as read") }
                     }
+                    if (target.folder == Folder.ARCHIVE || target.folderOverride == Folder.ARCHIVE) {
+                        TextButton(
+                            onClick = {
+                                viewModel.unarchiveThread(target.id)
+                                threadMenu = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("unarchive_thread"),
+                        ) { Text("Unarchive") }
+                    } else {
+                        TextButton(
+                            onClick = {
+                                viewModel.archiveThread(target.id)
+                                threadMenu = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("archive_thread"),
+                        ) { Text("Archive") }
+                    }
                 }
             },
             confirmButton = {
@@ -243,7 +267,28 @@ fun FolderShell(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("srw-sms") },
+                title = {
+                    Text(
+                        if (folder == Folder.ARCHIVE) "Archive" else "srw-sms",
+                        modifier = Modifier.testTag("folder_title"),
+                    )
+                },
+                navigationIcon = {
+                    if (folder == Folder.ARCHIVE) {
+                        FilledTonalIconButton(
+                            onClick = { folder = Folder.INBOX },
+                            modifier = Modifier
+                                .padding(start = 4.dp)
+                                .testTag("archive_back"),
+                        ) {
+                            Text(
+                                text = "\u2190",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                },
                 actions = {
                     IconButton(
                         onClick = { menuExpanded = true },
@@ -266,7 +311,18 @@ fun FolderShell(
                             },
                             modifier = Modifier.testTag("import_history"),
                         )
-DropdownMenuItem(
+                        DropdownMenuItem(
+                            text = {
+                                val n = folderUnread[Folder.ARCHIVE] ?: 0
+                                Text(if (n > 0) "Archive ($n unread)" else "Archive")
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                folder = Folder.ARCHIVE
+                            },
+                            modifier = Modifier.testTag("menu_archive"),
+                        )
+                        DropdownMenuItem(
                             text = { Text("Notifications") },
                             onClick = {
                                 menuExpanded = false
@@ -302,46 +358,50 @@ DropdownMenuItem(
                 },
             )
         },
-        bottomBar = {
-            NavigationBar(
-                modifier = Modifier.navigationBarsPadding(),
-            ) {
-                listOf(Folder.INBOX, Folder.CONTACTS, Folder.SPAM).forEach { f ->
-                    val unread = folderUnread[f] ?: 0
-                    NavigationBarItem(
-                        selected = folder == f,
-                        onClick = { folder = f },
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (unread > 0) {
-                                        Badge(
-                                            modifier = Modifier.testTag("tab_badge_${f.name.lowercase()}"),
-                                        ) {
-                                            Text(if (unread > 99) "99+" else "$unread")
+    bottomBar = {
+            if (folder != Folder.ARCHIVE) {
+                NavigationBar(
+                    modifier = Modifier.navigationBarsPadding(),
+                ) {
+                    listOf(Folder.INBOX, Folder.CONTACTS, Folder.SPAM).forEach { f ->
+                        val unread = folderUnread[f] ?: 0
+                        NavigationBarItem(
+                            selected = folder == f,
+                            onClick = { folder = f },
+                            icon = {
+                                BadgedBox(
+                                    badge = {
+                                        if (unread > 0) {
+                                            Badge(
+                                                modifier = Modifier.testTag("tab_badge_${f.name.lowercase()}"),
+                                            ) {
+                                                Text(if (unread > 99) "99+" else "$unread")
+                                            }
                                         }
-                                    }
-                                },
-                            ) {
-                                Text(f.name.take(1))
-                            }
-                        },
-                        label = {
-                            Text(f.name.lowercase().replaceFirstChar { it.uppercase() })
-                        },
-                        modifier = Modifier.testTag("tab_${f.name.lowercase()}"),
-                    )
+                                    },
+                                ) {
+                                    Text(f.name.take(1))
+                                }
+                            },
+                            label = {
+                                Text(f.name.lowercase().replaceFirstChar { it.uppercase() })
+                            },
+                            modifier = Modifier.testTag("tab_${f.name.lowercase()}"),
+                        )
+                    }
                 }
             }
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = onCompose,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .testTag("fab_compose"),
-            ) {
-                Text("+")
+            if (folder != Folder.ARCHIVE) {
+                FloatingActionButton(
+                    onClick = onCompose,
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .testTag("fab_compose"),
+                ) {
+                    Text("+")
+                }
             }
         },
     ) { padding ->
@@ -575,6 +635,17 @@ fun ThreadDetailScreen(
                             modifier = Modifier.testTag("thread_rename"),
                         ) { Text("Rename") }
                     }
+                    if (thread?.folder == Folder.ARCHIVE || thread?.folderOverride == Folder.ARCHIVE) {
+                        TextButton(
+                            onClick = { viewModel.unarchiveThread(threadId) },
+                            modifier = Modifier.testTag("thread_unarchive"),
+                        ) { Text("Unarchive") }
+                    } else {
+                        TextButton(
+                            onClick = { viewModel.archiveThread(threadId) },
+                            modifier = Modifier.testTag("thread_archive"),
+                        ) { Text("Archive") }
+                    }
                     Button(onClick = { viewModel.notSpam(threadId) }) { Text("Not spam") }
                     Button(onClick = { viewModel.moveTo(threadId, Folder.SPAM) }) { Text("Spam") }
                 },
@@ -614,7 +685,15 @@ fun ThreadDetailScreen(
         // Don't let Scaffold also consume IME/nav for content (would fight bottomBar insets).
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
+        val listState = rememberLazyListState()
+        // Open (and stay) at the newest message
+        LaunchedEffect(messages.size, messages.lastOrNull()?.id) {
+            if (messages.isNotEmpty()) {
+                listState.scrollToItem(messages.lastIndex)
+            }
+        }
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize()
@@ -734,10 +813,27 @@ fun MessageBubble(
             .padding(12.dp)
             .testTag("message_${message.id}"),
     ) {
-        Text(
-            text = if (message.direction.name == "OUT") "You" else message.senderAddress,
-            style = MaterialTheme.typography.labelSmall,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (message.direction.name == "OUT") "You" else message.senderAddress,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text(
+                text = formatMessageTimestamp(message.timestamp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .testTag("message_time_${message.id}"),
+            )
+        }
         if (message.type == MessageType.MMS) {
             Text(
                 text = "MMS",
@@ -788,6 +884,12 @@ fun MessageBubble(
             Text("spam", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
         }
     }
+}
+
+private fun formatMessageTimestamp(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+        .format(Date(epochMs))
 }
 
 private fun openAttachment(context: android.content.Context, att: Attachment) {
@@ -1218,14 +1320,16 @@ fun ImportProgressBanner(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
             val total = progress.total
+            val phase = progress.phase.ifBlank { "messages" }
             Text(
                 text = if (total != null && total > 0) {
-                    "Importing messages… ${progress.processed} / $total"
+                    "Importing $phase… ${progress.processed} / $total"
                 } else {
-                    "Importing messages… ${progress.imported} imported"
+                    "Importing $phase… ${progress.imported} imported"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.testTag("import_progress_label"),
             )
             val fraction = progress.fraction
             if (fraction != null) {
@@ -1233,13 +1337,15 @@ fun ImportProgressBanner(
                     progress = { fraction },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp),
+                        .padding(top = 8.dp)
+                        .testTag("import_progress_bar"),
                 )
             } else {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp),
+                        .padding(top = 8.dp)
+                        .testTag("import_progress_bar"),
                 )
             }
             if (progress.imported > 0) {

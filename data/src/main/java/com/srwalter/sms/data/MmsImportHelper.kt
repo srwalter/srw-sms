@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.Telephony
 import android.util.Log
+import com.srwalter.sms.common.ImportProgressStore
 import com.srwalter.sms.common.PhoneNormalize
 import com.srwalter.sms.domain.GroupParticipants
 import com.srwalter.sms.domain.Idempotency
@@ -26,9 +27,13 @@ class MmsImportHelper(
     /**
      * @return number of newly imported MMS messages
      */
+    /**
+     * @param importedSoFar SMS messages already imported this run (for cumulative UI total)
+     */
     suspend fun importMms(
         maxMessages: Int? = 200,
         pendingDeletes: Set<Long> = emptySet(),
+        importedSoFar: Int = 0,
     ): Int {
         val sortOrder = buildString {
             append(Telephony.Mms.DATE)
@@ -64,15 +69,21 @@ class MmsImportHelper(
             return 0
         } ?: return 0
 
+        val total = cursor.count.coerceAtLeast(0)
+        ImportProgressStore.beginPhase("MMS", total = total, importedSoFar = importedSoFar)
+
         val self = selfNumbers()
         val chunk = ArrayList<HistoryMmsImportRow>(50)
         var imported = 0
+        var processed = 0
         var skippedNoAddr = 0
         var groupCount = 0
         cursor.use {
             while (it.moveToNext()) {
+                processed++
                 val providerId = it.getLong(0)
                 if (providerId in pendingDeletes || gates.shouldSkipProviderId(providerId)) {
+                    maybePublishMmsProgress(processed, imported + importedSoFar, total)
                     continue
                 }
                 val threadId = it.getLong(1)
@@ -88,6 +99,7 @@ class MmsImportHelper(
                 val roster = resolveRoster(providerId, isInbound, self)
                 if (roster.peers.isEmpty() && roster.sender.isBlank()) {
                     skippedNoAddr++
+                    maybePublishMmsProgress(processed, imported + importedSoFar, total)
                     continue
                 }
                 if (roster.peers.size > 1) groupCount++
@@ -126,14 +138,39 @@ class MmsImportHelper(
                 if (chunk.size >= 25) {
                     imported += messageRepository.importMmsHistoryBatch(chunk)
                     chunk.clear()
+                    ImportProgressStore.update(
+                        processed = processed,
+                        imported = imported + importedSoFar,
+                        total = total,
+                        phase = "MMS",
+                    )
+                } else {
+                    maybePublishMmsProgress(processed, imported + importedSoFar, total)
                 }
             }
         }
         if (chunk.isNotEmpty()) {
             imported += messageRepository.importMmsHistoryBatch(chunk)
         }
+        ImportProgressStore.update(
+            processed = total,
+            imported = imported + importedSoFar,
+            total = total,
+            phase = "MMS",
+        )
         Log.i(TAG, "MMS import complete: +$imported groups≈$groupCount skippedNoAddr=$skippedNoAddr")
         return imported
+    }
+
+    private fun maybePublishMmsProgress(processed: Int, imported: Int, total: Int) {
+        if (total <= 50 || processed % 10 == 0 || processed >= total) {
+            ImportProgressStore.update(
+                processed = processed,
+                imported = imported,
+                total = total,
+                phase = "MMS",
+            )
+        }
     }
 
     /**

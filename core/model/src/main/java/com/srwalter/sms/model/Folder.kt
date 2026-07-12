@@ -1,10 +1,14 @@
 package com.srwalter.sms.model
 
 /**
- * Top-level message/conversation folders (PLAN.md: Spam > Contacts > Inbox).
+ * Conversation folders.
+ *
+ * Auto placement: Spam > Contacts > Inbox (PLAN.md KD-6).
+ * [ARCHIVE] is user-only (sticky override), not assigned by auto rules.
  */
 enum class Folder {
     SPAM,
     CONTACTS,
     INBOX,
+    ARCHIVE,
 }

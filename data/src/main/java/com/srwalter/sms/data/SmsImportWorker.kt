@@ -83,7 +83,7 @@ class SmsImportHelper(
             }
 
             val total = cursor.count.coerceAtLeast(0)
-            ImportProgressStore.start(total = total)
+            ImportProgressStore.start(total = total, phase = "SMS")
 
             val pendingDeletes = db.pendingDeleteDao().all().map { it.provider_id }.toHashSet()
             val contactCache = mutableMapOf<String, ResolvedContact?>()
@@ -159,15 +159,13 @@ class SmsImportHelper(
                 ).importMms(
                     maxMessages = maxMessages?.coerceAtMost(500) ?: 500,
                     pendingDeletes = pendingDeletes,
+                    importedSoFar = imported,
                 )
             } catch (t: Throwable) {
                 Log.w(TAG, "MMS import failed (continuing)", t)
                 0
             }
             imported += mmsImported
-            if (mmsImported > 0) {
-                ImportProgressStore.update(processed = processed, imported = imported, total = total)
-            }
 
             // Contact titles: every address in each SMS thread key (group peers via refresh below)
             applyContactsForImportedAddresses(addressKeysTouched, contactCache)

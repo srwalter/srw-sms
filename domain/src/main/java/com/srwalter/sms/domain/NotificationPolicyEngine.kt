@@ -137,6 +137,7 @@ class NotificationPolicyEngine(
             Folder.CONTACTS -> "messages_contacts"
             Folder.INBOX -> "messages_inbox"
             Folder.SPAM -> "messages_spam"
+            Folder.ARCHIVE -> "messages_archive"
         }
 
         fun defaultConfigs(): Map<Folder, FolderNotificationConfig> = mapOf(
@@ -167,6 +168,16 @@ class NotificationPolicyEngine(
                 rateLimitScope = RateScope.GLOBAL_FOLDER,
                 summaryOnSuppress = false,
                 channelId = channelIdFor(Folder.SPAM),
+                importance = NotificationImportance.NONE,
+                useConversationStyle = false,
+            ),
+            Folder.ARCHIVE to FolderNotificationConfig(
+                folder = Folder.ARCHIVE,
+                enabled = false,
+                minIntervalMs = 0L,
+                rateLimitScope = RateScope.GLOBAL_FOLDER,
+                summaryOnSuppress = false,
+                channelId = channelIdFor(Folder.ARCHIVE),
                 importance = NotificationImportance.NONE,
                 useConversationStyle = false,
             ),
