@@ -1,5 +1,6 @@
 package com.srwalter.sms.domain
 
+import com.srwalter.sms.common.PhoneNormalize
 import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.MmsAckSender
@@ -156,15 +157,26 @@ class IngestDownloadedMmsUseCase(
 
         val message = messageRepository.upsertInboundMms(draft)
 
-        if (contact != null) {
-            messageRepository.linkContact(
-                threadId = message.threadId,
-                address = from,
-                contactId = contact.contactId,
-                displayName = contact.displayName,
-                photoUri = contact.photoUri,
-            )
-        } else {
+        // Link Contacts for every remote participant so group threads land in Contacts.
+        var anyLinked = false
+        for (peer in peers) {
+            val resolved = if (PhoneNormalize.sameAddress(peer, from)) {
+                contact
+            } else {
+                contactRepository.resolve(peer)
+            }
+            if (resolved != null) {
+                messageRepository.linkContact(
+                    threadId = message.threadId,
+                    address = peer,
+                    contactId = resolved.contactId,
+                    displayName = resolved.displayName,
+                    photoUri = resolved.photoUri,
+                )
+                anyLinked = true
+            }
+        }
+        if (!anyLinked) {
             messageRepository.recomputeThreadFolder(message.threadId)
         }
 

@@ -96,6 +96,13 @@ class MainActivity : ComponentActivity() {
             } catch (t: Throwable) {
                 android.util.Log.e("MainActivity", "MMS placeholder repair failed", t)
             }
+            // Re-link all thread participants (incl. group) → Contacts folder when known
+            runCatching {
+                val n = messageRepository.refreshContactLinks { addr ->
+                    contactRepository.resolve(addr)
+                }
+                android.util.Log.i("MainActivity", "contact refresh updated $n threads")
+            }
             // PR16: opportunistic reconcile + orphan GC
             runCatching { ReconcileWorker.enqueue(this@MainActivity) }
         }

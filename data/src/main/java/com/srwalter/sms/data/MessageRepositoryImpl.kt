@@ -821,12 +821,7 @@ class MessageRepositoryImpl(
                 ),
             )
             recipients.forEach { r ->
-                participants.upsert(
-                    ThreadParticipantEntity(
-                        thread_id = existing.id,
-                        address = PhoneNormalize.normalize(r),
-                    ),
-                )
+                upsertParticipantPreservingContact(existing.id, r)
             }
             return existing.id
         }
@@ -852,14 +847,25 @@ class MessageRepositoryImpl(
         )
         val addrs = if (recipients.isNotEmpty()) recipients else listOf(address)
         addrs.forEach { r ->
-            participants.upsert(
-                ThreadParticipantEntity(
-                    thread_id = id,
-                    address = PhoneNormalize.normalize(r),
-                ),
-            )
+            upsertParticipantPreservingContact(id, r)
         }
         return id
+    }
+
+    /** Insert/update roster row without clearing an existing ContactsContract link. */
+    private suspend fun upsertParticipantPreservingContact(threadId: Long, address: String) {
+        val norm = PhoneNormalize.normalize(address)
+        if (norm.isEmpty()) return
+        val existing = participants.forThread(threadId).find { it.address == norm }
+        participants.upsert(
+            ThreadParticipantEntity(
+                thread_id = threadId,
+                address = norm,
+                contact_id = existing?.contact_id,
+                display_name_cache = existing?.display_name_cache,
+                photo_uri_cache = existing?.photo_uri_cache,
+            ),
+        )
     }
 
     suspend fun updateParticipantContact(
@@ -880,12 +886,22 @@ class MessageRepositoryImpl(
             ),
         )
         val t = threads.getById(threadId) ?: return
-        threads.update(
-            t.copy(
-                display_name = displayName ?: t.display_name,
-                photo_uri = photoUri ?: t.photo_uri,
-            ),
-        )
+        if (t.is_group) {
+            // Group title: join known names / addresses (don't overwrite with one contact).
+            val parts = participants.forThread(threadId)
+            val title = parts.joinToString(", ") { p ->
+                p.display_name_cache?.takeIf { it.isNotBlank() } ?: p.address
+            }
+            val photo = parts.firstOrNull { it.photo_uri_cache != null }?.photo_uri_cache
+            threads.update(t.copy(display_name = title.ifBlank { t.display_name }, photo_uri = photo))
+        } else {
+            threads.update(
+                t.copy(
+                    display_name = displayName ?: t.display_name,
+                    photo_uri = photoUri ?: t.photo_uri,
+                ),
+            )
+        }
         if (recomputeFolder) {
             recomputeThreadFolder(threadId)
         }
@@ -897,29 +913,60 @@ class MessageRepositoryImpl(
         val all = threads.getAll()
         var updated = 0
         for (t in all) {
-            val address = t.normalized_address_key.substringBefore('\u001F')
-            if (address.isBlank() || address.any { it.isLetter() }) continue
-            val contact = resolve(address)
-            if (contact == null) {
-                // Contact removed → clear link and recompute folder
-                val parts = participants.forThread(t.id)
-                for (p in parts) {
-                    participants.upsert(p.copy(contact_id = null, display_name_cache = null, photo_uri_cache = null))
+            var parts = participants.forThread(t.id)
+            if (parts.isEmpty()) {
+                // Bootstrap participants from the address key when missing
+                val keys = t.normalized_address_key.split('\u001F').filter { it.isNotEmpty() }
+                for (a in keys) {
+                    upsertParticipantPreservingContact(t.id, a)
                 }
-                if (t.photo_uri != null || (t.display_name.isNotBlank() && t.display_name != address)) {
-                    // Keep display name only if it was a contact name — clear photo
-                    threads.update(t.copy(photo_uri = null))
+                parts = participants.forThread(t.id)
+            }
+            var changed = false
+            for (p in parts) {
+                if (p.address.any { it.isLetter() }) continue
+                val contact = resolve(p.address)
+                if (contact == null) {
+                    if (p.contact_id != null || p.display_name_cache != null || p.photo_uri_cache != null) {
+                        participants.upsert(
+                            p.copy(contact_id = null, display_name_cache = null, photo_uri_cache = null),
+                        )
+                        changed = true
+                    }
+                } else if (
+                    p.contact_id != contact.contactId ||
+                    p.display_name_cache != contact.displayName ||
+                    p.photo_uri_cache != contact.photoUri
+                ) {
+                    participants.upsert(
+                        p.copy(
+                            contact_id = contact.contactId,
+                            display_name_cache = contact.displayName,
+                            photo_uri_cache = contact.photoUri,
+                        ),
+                    )
+                    changed = true
                 }
-                recomputeThreadFolder(t.id)
-                updated++
-            } else {
-                linkContact(
-                    threadId = t.id,
-                    address = address,
-                    contactId = contact.contactId,
-                    displayName = contact.displayName,
-                    photoUri = contact.photoUri,
+            }
+            if (changed || t.is_group) {
+                val fresh = participants.forThread(t.id)
+                val title = if (t.is_group) {
+                    fresh.joinToString(", ") { p ->
+                        p.display_name_cache?.takeIf { it.isNotBlank() } ?: p.address
+                    }
+                } else {
+                    fresh.firstOrNull { it.contact_id != null }?.display_name_cache
+                        ?: fresh.firstOrNull()?.display_name_cache
+                        ?: t.display_name
+                }
+                val photo = fresh.firstOrNull { it.photo_uri_cache != null }?.photo_uri_cache
+                threads.update(
+                    t.copy(
+                        display_name = title.ifBlank { t.display_name },
+                        photo_uri = photo,
+                    ),
                 )
+                recomputeThreadFolder(t.id)
                 updated++
             }
         }

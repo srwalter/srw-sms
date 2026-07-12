@@ -1,6 +1,7 @@
 package com.srwalter.sms.domain
 
 import com.srwalter.sms.common.PhoneNormalize
+import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.MmsFeatureFlags
 import com.srwalter.sms.domain.ports.MmsSendRequest
@@ -25,6 +26,7 @@ class SendMmsUseCase(
     private val telephonyMmsWriter: TelephonyMmsWriter,
     private val transport: MmsTransport,
     private val featureFlags: MmsFeatureFlags,
+    private val contactRepository: ContactRepository? = null,
 ) {
     suspend fun send(
         recipients: List<String>,
@@ -95,6 +97,21 @@ class SendMmsUseCase(
             attachments = parts,
         )
         val message = messageRepository.upsertOutboundMms(draft)
+
+        // Resolve contacts for each recipient so group threads use Contacts folder.
+        val resolver = contactRepository
+        if (resolver != null) {
+            for (peer in cleaned) {
+                val resolved = resolver.resolve(peer) ?: continue
+                messageRepository.linkContact(
+                    threadId = message.threadId,
+                    address = peer,
+                    contactId = resolved.contactId,
+                    displayName = resolved.displayName,
+                    photoUri = resolved.photoUri,
+                )
+            }
+        }
 
         val provider = telephonyMmsWriter.insertOutbox(
             recipients = cleaned,

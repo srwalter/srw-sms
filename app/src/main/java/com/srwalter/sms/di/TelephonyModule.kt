@@ -238,6 +238,13 @@ object TelephonyModule {
         telephonyMmsWriter: TelephonyMmsWriter,
         transport: MmsTransport,
         featureFlags: MmsFeatureFlags,
+        contactRepository: ContactRepository,
     ): SendMmsUseCase =
-        SendMmsUseCase(messageRepository, telephonyMmsWriter, transport, featureFlags)
+        SendMmsUseCase(
+            messageRepository,
+            telephonyMmsWriter,
+            transport,
+            featureFlags,
+            contactRepository,
+        )
 }

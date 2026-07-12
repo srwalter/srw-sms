@@ -101,4 +101,17 @@ class FolderRouterTest {
             FolderRouter.notSpamOverride(listOf(Participant("a", contactId = null))),
         )
     }
+
+    @Test
+    fun groupWithOneKnownContact_goesToContacts() {
+        val folder = FolderRouter.recomputeThreadFolder(
+            folderOverride = null,
+            participants = listOf(
+                Participant("+12702173262", contactId = 42L, displayName = "Erin"),
+                Participant("+15022656502", contactId = null),
+            ),
+            messages = listOf(msg(Direction.IN, isSpam = false, ts = 3)),
+        )
+        assertEquals(Folder.CONTACTS, folder)
+    }
 }
