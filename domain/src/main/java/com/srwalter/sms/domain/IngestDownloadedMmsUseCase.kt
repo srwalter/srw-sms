@@ -85,15 +85,12 @@ class IngestDownloadedMmsUseCase(
             ?: "unknown"
         val subject = parsed.subject?.takeIf { it.isNotBlank() } ?: pending.subject
         val textBody = buildTextBody(parsed.parts.map { it.contentType to it.data })
-        val displayParts = parsed.parts.filterNot {
-            it.contentType.equals("application/smil", ignoreCase = true)
-        }
-        val attachmentDrafts = partFileWriter.writeParts(
-            if (displayParts.isNotEmpty()) displayParts else parsed.parts,
-        )
-        // Prefer non-smil non-raw for provider parts
+        // Keep application/smil on disk for layout rendering in the thread UI.
+        val attachmentDrafts = partFileWriter.writeParts(parsed.parts)
+        // Prefer non-smil non-raw for provider binary parts (SMIL optional for interop)
         val providerParts = attachmentDrafts.filterNot {
             it.contentType.equals("application/smil", ignoreCase = true) ||
+                it.contentType.equals("application/smil+xml", ignoreCase = true) ||
                 it.contentType.equals("application/vnd.wap.mms-message", ignoreCase = true)
         }
 

@@ -81,6 +81,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.srwalter.sms.domain.SmilPresentation
+import com.srwalter.sms.domain.SmilPresentationBuilder
+import com.srwalter.sms.domain.SmilResolvedElement
 import com.srwalter.sms.model.Attachment
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.Message
@@ -657,6 +660,13 @@ fun MessageBubble(
     attachments: List<Attachment> = emptyList(),
 ) {
     val context = LocalContext.current
+    val smilPresentation = remember(attachments) {
+        SmilPresentationBuilder.buildFromAttachments(attachments) { att ->
+            runCatching { File(att.localPath).readText(Charsets.UTF_8) }.getOrNull()
+        }
+    }
+    // Body text already shown when SMIL text parts duplicate it — skip identical slide text.
+    val bodyShown = message.body.isNotBlank()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -682,32 +692,117 @@ fun MessageBubble(
                 fontWeight = FontWeight.SemiBold,
             )
         }
-        if (message.body.isNotBlank()) {
+        if (bodyShown) {
             Text(text = message.body, style = MaterialTheme.typography.bodyLarge)
         }
-        attachments.forEach { att ->
-            AttachmentRow(
-                attachment = att,
-                onOpen = {
-                    runCatching {
-                        val file = File(att.localPath)
-                        if (!file.exists()) return@runCatching
-                        val uri = FileProvider.getUriForFile(
-                            context,
-                            "${context.packageName}.fileprovider",
-                            file,
-                        )
-                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(uri, att.contentType)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(Intent.createChooser(intent, att.fileName))
-                    }
-                },
+        if (smilPresentation != null) {
+            SmilPresentationView(
+                presentation = smilPresentation,
+                messageBody = message.body,
+                onOpenAttachment = { att -> openAttachment(context, att) },
             )
+        } else {
+            attachments
+                .filterNot { SmilPresentationBuilder.isSmilContentType(it.contentType) }
+                .forEach { att ->
+                    AttachmentRow(
+                        attachment = att,
+                        onOpen = { openAttachment(context, att) },
+                    )
+                }
         }
         if (message.isSpam) {
             Text("spam", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+private fun openAttachment(context: android.content.Context, att: Attachment) {
+    runCatching {
+        val file = File(att.localPath)
+        if (!file.exists()) return@runCatching
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, att.contentType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, att.fileName))
+    }
+}
+
+@Composable
+private fun SmilPresentationView(
+    presentation: SmilPresentation,
+    messageBody: String,
+    onOpenAttachment: (Attachment) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("smil_presentation"),
+    ) {
+        presentation.slides.forEachIndexed { index, slide ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = if (index == 0) 8.dp else 12.dp)
+                    .testTag("smil_slide_$index"),
+            ) {
+                if (presentation.slides.size > 1) {
+                    Text(
+                        text = "Slide ${index + 1}" +
+                            (slide.durationMs?.let { " · ${it}ms" } ?: ""),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+                slide.elements.forEach { el ->
+                    when (el) {
+                        is SmilResolvedElement.Image -> {
+                            AttachmentRow(
+                                attachment = el.attachment,
+                                onOpen = { onOpenAttachment(el.attachment) },
+                            )
+                        }
+                        is SmilResolvedElement.TextPart -> {
+                            val text = remember(el.attachment.localPath) {
+                                runCatching {
+                                    File(el.attachment.localPath).readText(Charsets.UTF_8).trim()
+                                }.getOrNull().orEmpty()
+                            }
+                            if (text.isNotBlank() && text != messageBody.trim()) {
+                                Text(
+                                    text = text,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .testTag("smil_text_${el.attachment.id}"),
+                                )
+                            }
+                        }
+                        is SmilResolvedElement.Audio,
+                        is SmilResolvedElement.Video,
+                        is SmilResolvedElement.Generic,
+                        -> {
+                            AttachmentRow(
+                                attachment = el.attachment,
+                                onOpen = { onOpenAttachment(el.attachment) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        presentation.extras.forEach { att ->
+            AttachmentRow(
+                attachment = att,
+                onOpen = { onOpenAttachment(att) },
+            )
         }
     }
 }
@@ -717,7 +812,12 @@ private fun AttachmentRow(
     attachment: Attachment,
     onOpen: () -> Unit,
 ) {
+    if (SmilPresentationBuilder.isSmilContentType(attachment.contentType)) {
+        // SMIL is layout metadata — never show as a raw download chip.
+        return
+    }
     val isImage = attachment.contentType.startsWith("image/")
+    val isText = attachment.contentType.startsWith("text/")
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -750,9 +850,30 @@ private fun AttachmentRow(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
-        } else if (!attachment.contentType.startsWith("text/")) {
+        } else if (isText) {
+            val text = remember(attachment.localPath) {
+                runCatching {
+                    File(attachment.localPath).readText(Charsets.UTF_8).trim()
+                }.getOrNull()
+            }
+            if (!text.isNullOrBlank()) {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.testTag("attachment_text_${attachment.id}"),
+                )
+            }
+        } else {
+            val label = when {
+                attachment.contentType.startsWith("audio/", ignoreCase = true) ->
+                    "Audio: ${attachment.fileName}"
+                attachment.contentType.startsWith("video/", ignoreCase = true) ->
+                    "Video: ${attachment.fileName}"
+                else ->
+                    "${attachment.contentType} · ${attachment.fileName} (${attachment.sizeBytes} B)"
+            }
             Text(
-                text = "${attachment.contentType} · ${attachment.fileName} (${attachment.sizeBytes} B)",
+                text = label,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary,
             )

@@ -206,10 +206,8 @@ class MmsImportHelper(
                 var index = 0
                 while (c.moveToNext()) {
                     val type = if (typeIdx >= 0) c.getString(typeIdx).orEmpty() else ""
-                    if (type.isBlank() ||
-                        type.equals("application/smil", ignoreCase = true) ||
-                        type.startsWith("text/plain", ignoreCase = true)
-                    ) {
+                    if (type.isBlank() || type.startsWith("text/plain", ignoreCase = true)) {
+                        // Body text is handled separately; SMIL is kept for presentation layout.
                         continue
                     }
                     val partId = if (idIdx >= 0) c.getLong(idIdx) else -1L
