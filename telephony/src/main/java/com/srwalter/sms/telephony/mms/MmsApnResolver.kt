@@ -132,6 +132,7 @@ class MmsApnResolver(
                 pass = if (passIdx >= 0) c.getString(passIdx) else null,
                 apn = if (apnIdx >= 0) c.getString(apnIdx) else null,
                 current = currentIdx >= 0 && c.getInt(currentIdx) == 1,
+                enabled = enabledIdx < 0 || c.getInt(enabledIdx) != 0,
             )
         }
         return out
