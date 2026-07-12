@@ -61,9 +61,9 @@ class MmsDownloadFeedbackTest {
 
     @Test
     fun formatsThrowableWithoutMessageUsesClassName() {
-        val msg = MmsDownloadFeedback.formatError(object : RuntimeException() {})
-        assertTrue(msg.startsWith("Error: "))
-        assertTrue(msg.contains("RuntimeException") || msg.length > "Error: ".length)
+        class NamedBoom : RuntimeException()
+        val msg = MmsDownloadFeedback.formatError(NamedBoom())
+        assertEquals("Error: ${NamedBoom::class.java.name}", msg)
     }
 
     /**

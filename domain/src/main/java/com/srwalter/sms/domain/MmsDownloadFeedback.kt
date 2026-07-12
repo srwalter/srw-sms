@@ -18,6 +18,9 @@ object MmsDownloadFeedback {
             "Failed: ${result.detail}"
     }
 
-    fun formatError(throwable: Throwable): String =
-        "Error: ${throwable.message ?: throwable::class.java.simpleName}"
+    fun formatError(throwable: Throwable): String {
+        val detail = throwable.message?.takeIf { it.isNotBlank() }
+            ?: throwable::class.java.name.ifBlank { "unknown_error" }
+        return "Error: $detail"
+    }
 }
