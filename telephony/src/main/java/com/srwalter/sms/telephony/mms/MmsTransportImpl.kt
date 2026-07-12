@@ -1,13 +1,16 @@
 package com.srwalter.sms.telephony.mms
 
+import android.Manifest
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +19,7 @@ import android.telephony.SmsManager
 import android.telephony.TelephonyManager
 import android.util.Base64
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.srwalter.sms.domain.MmsContentLocationPolicy
 import com.srwalter.sms.domain.ports.MmsApnInfo
 import com.srwalter.sms.domain.ports.MmsDownloadResult
@@ -54,8 +58,19 @@ class MmsTransportImpl(
             return@withContext MmsDownloadResult.Failed("url_rejected:${policy.reason}", retryable = false)
         }
 
+        if (!hasInternetPermission()) {
+            return@withContext MmsDownloadResult.Failed(
+                INTERNET_PERMISSION_DENIED,
+                retryable = false,
+            )
+        }
+
         if (isRoaming(pending.subscriptionId) && !autoRetrieveOnRoaming && !allowRoaming) {
             return@withContext MmsDownloadResult.NeedsUserConfirm("roaming_confirm_required")
+        }
+
+        if (isVpnActive()) {
+            Log.w(TAG, "VPN is active — MMS APN bind may fail; prefer disabling VPN for retrieve")
         }
 
         val downloadUrl = maybeAppendTransactionId(
@@ -112,9 +127,26 @@ class MmsTransportImpl(
 
     private data class ClassifiedError(val message: String, val retryable: Boolean)
 
+    private fun hasInternetPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.INTERNET) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun isVpnActive(): Boolean {
+        return try {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+            cm.activeNetwork?.let { n ->
+                cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun classifyHttpError(t: Throwable): ClassifiedError {
         val chain = generateSequence(t) { it.cause }.mapNotNull { it.message }.joinToString(" ")
         return when {
+            !hasInternetPermission() ->
+                ClassifiedError(INTERNET_PERMISSION_DENIED, retryable = false)
             chain.contains("Cleartext HTTP traffic", ignoreCase = true) ||
                 chain.contains("CLEARTEXT", ignoreCase = true) ->
                 ClassifiedError(
@@ -124,7 +156,11 @@ class MmsTransportImpl(
             chain.contains("EPERM", ignoreCase = true) ||
                 chain.contains("Operation not permitted", ignoreCase = true) ->
                 ClassifiedError(
-                    "socket_eperm: MMS network not held or not bound (retry with mobile data)",
+                    if (isVpnActive()) {
+                        "socket_eperm: disable VPN and retry (and ensure Network/Internet permission is on)"
+                    } else {
+                        "socket_eperm: enable Network/Internet permission for this app, mobile data on, retry"
+                    },
                     retryable = true,
                 )
             else -> ClassifiedError(t.message ?: "http_error", retryable = true)
@@ -451,5 +487,9 @@ class MmsTransportImpl(
         private const val USER_AGENT = "Android-Mms/2.0"
         private const val UA_PROF =
             "http://www.google.com/oha/rdf/ua-profile-kila.xml"
+
+        /** Shown when INTERNET is a denied runtime permission (GrapheneOS Network, etc.). */
+        const val INTERNET_PERMISSION_DENIED =
+            "internet_permission_denied: enable Network/Internet for srw-sms in system Settings → Apps"
     }
 }

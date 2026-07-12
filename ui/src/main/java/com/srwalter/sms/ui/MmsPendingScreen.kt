@@ -59,7 +59,8 @@ fun MmsPendingScreen(
         ) {
             Text(
                 text = "Network access is used only to transfer MMS through your mobile carrier. " +
-                    "No analytics or message upload. Downloads need mobile data (not Wi‑Fi only).",
+                    "No analytics or message upload. Downloads need: (1) Network/Internet permission " +
+                    "for this app, (2) mobile data, (3) VPN off.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

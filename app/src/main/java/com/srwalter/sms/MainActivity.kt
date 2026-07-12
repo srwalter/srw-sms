@@ -106,6 +106,9 @@ class MainActivity : ComponentActivity() {
         val needed = mutableListOf(
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.READ_PHONE_STATE,
+            // On GrapheneOS / some privacy ROMs, INTERNET is a runtime "Network" permission.
+            // Without it, MMS HTTP fails with socket EPERM.
+            Manifest.permission.INTERNET,
         )
         if (Build.VERSION.SDK_INT >= 33) {
             needed += Manifest.permission.POST_NOTIFICATIONS

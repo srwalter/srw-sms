@@ -52,6 +52,41 @@ class MmsDownloadFeedbackTest {
     }
 
     @Test
+    fun formatsInternetPermissionDeniedHelpfully() {
+        val msg = MmsDownloadFeedback.format(
+            MmsDownloadResult.Failed(
+                "internet_permission_denied: enable Network/Internet for srw-sms in system Settings → Apps",
+                retryable = false,
+            ),
+        )
+        assertTrue(msg.contains("Network permission", ignoreCase = true))
+        assertTrue(msg.contains("Settings", ignoreCase = true))
+    }
+
+    @Test
+    fun formatsEpermWithVpnHint() {
+        val msg = MmsDownloadFeedback.format(
+            MmsDownloadResult.Failed(
+                "socket_eperm: disable VPN and retry (and ensure Network/Internet permission is on)",
+                retryable = true,
+            ),
+        )
+        assertTrue(msg.contains("VPN", ignoreCase = true))
+    }
+
+    /**
+     * Device regression: INTERNET granted=false → socket EPERM on MMSC HTTP.
+     * Screenshot signal-2026-07-11-20-10-13 showed raw "socket failed: EPERM".
+     */
+    @Test
+    fun formatsRawEpermAsActionable() {
+        val msg = MmsDownloadFeedback.formatFailed(
+            "socket_eperm: enable Network/Internet permission for this app, mobile data on, retry",
+        )
+        assertTrue(msg.contains("Network permission") || msg.contains("Socket blocked"))
+    }
+
+    @Test
     fun formatsThrowableWithMessage() {
         assertEquals(
             "Error: boom",
