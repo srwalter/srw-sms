@@ -11,13 +11,12 @@ import java.io.IOException
  *
  * Root cause was releasing the ConnectivityManager.NetworkCallback immediately
  * after requestNetwork onAvailable, which tears down the MMS APN before HTTP.
- * These tests lock the error classification + lease close semantics we rely on.
  */
 class MmsHttpErrorClassifyTest {
 
     @Test
     fun epermMessageDetected() {
-        val t = IOException("socket failed: EPERM (Operation not permitted)")
+        val t: Throwable = IOException("socket failed: EPERM (Operation not permitted)")
         val chain = generateSequence(t) { it.cause }.mapNotNull { it.message }.joinToString(" ")
         assertTrue(chain.contains("EPERM"))
         assertTrue(chain.contains("Operation not permitted"))
@@ -25,7 +24,10 @@ class MmsHttpErrorClassifyTest {
 
     @Test
     fun nestedEpermDetected() {
-        val t = IOException("http_error", IOException("socket failed: EPERM (Operation not permitted)"))
+        val t: Throwable = IOException(
+            "http_error",
+            IOException("socket failed: EPERM (Operation not permitted)"),
+        )
         val chain = generateSequence(t) { it.cause }.mapNotNull { it.message }.joinToString(" ")
         assertTrue(chain.contains("EPERM"))
     }
@@ -33,8 +35,6 @@ class MmsHttpErrorClassifyTest {
     @Test
     fun networkLeaseClosesOnce() {
         var releases = 0
-        val fakeNetwork = Any() // lease only needs close semantics here
-        // Exercise AutoCloseable contract used by transport: lease.use { ... }
         val lease = object : AutoCloseable {
             private var closed = false
             override fun close() {
@@ -44,16 +44,9 @@ class MmsHttpErrorClassifyTest {
                 }
             }
         }
-        lease.use {
-            // simulate download
-        }
-        lease.close() // second close must be harmless
-        assertTrue(releases >= 1)
-        // Our real MmsNetworkLease uses AtomicBoolean — verify double-close in that class
-        var realReleases = 0
-        // Construct via reflection-free: public API is close-only after transport uses it
-        // Double-close of AutoCloseable in use{} already ensures single body execution.
-        assertFalse(realReleases > 1)
+        lease.use { /* download */ }
+        lease.close()
+        assertTrue(releases == 1)
     }
 
     @Test
