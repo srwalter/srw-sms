@@ -135,29 +135,41 @@ class MmsTransportImpl(
             return@withContext MmsSendResult.Failed("no_recipients", retryable = false)
         }
 
+        val subId = if (request.subscriptionId >= 0) {
+            request.subscriptionId
+        } else {
+            try {
+                android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId()
+            } catch (_: Exception) {
+                -1
+            }
+        }
+
         // 1) System send when we have a provider outbox row
         val providerId = request.providerMmsId
         if (providerId != null) {
             val systemOk = runCatching {
-                sendViaSmsManager(providerId, request.subscriptionId)
+                sendViaSmsManager(providerId, subId)
             }.onFailure {
                 Log.w(TAG, "SmsManager send failed, will try HTTP", it)
             }.getOrNull()
             if (systemOk == true) {
+                moveProviderToSent(providerId)
                 return@withContext MmsSendResult.Ok(providerId)
             }
+            Log.w(TAG, "SmsManager send not OK (result=$systemOk); falling back to HTTP")
         }
 
-        // 2) HTTP POST SendReq to MMSC via held network + proxy
+        // 2) HTTP POST SendReq to MMSC via held network + proxy; require SendConf Ok
         val lease = networkBinder.acquireMmsNetwork()
             ?: return@withContext MmsSendResult.WaitingForMobileData("no_mms_network")
 
         lease.use { held ->
-            val apn = apnResolver.resolve(request.subscriptionId)
+            val apn = apnResolver.resolve(subId)
                 ?: guessAttApnIfNeeded("http://mmsc.mobile.att.net/")
             val mmsc = apn?.mmsc?.takeIf { it.isNotBlank() }
                 ?: return@withContext MmsSendResult.Failed("no_mmsc_in_apn", retryable = false)
-            Log.i(TAG, "HTTP send mmsc=$mmsc proxy=${apn?.proxyHost}:${apn?.proxyPort}")
+            Log.i(TAG, "HTTP send mmsc=$mmsc proxy=${apn?.proxyHost}:${apn?.proxyPort} sub=$subId")
             try {
                 val pdu = MmsSendReqBuilder.build(
                     recipients = request.recipients,
@@ -165,7 +177,18 @@ class MmsTransportImpl(
                     body = request.body,
                     parts = request.parts,
                 )
-                httpPost(held.network, mmsc, pdu, apn)
+                Log.i(TAG, "SendReq pduBytes=${pdu.size} head=${pdu.take(12).joinToString(" ") { "%02x".format(it) }}")
+                val confBytes = httpPost(held.network, mmsc, pdu, apn)
+                val conf = MmsSendConfParser.parse(confBytes)
+                Log.i(TAG, "SendConf parse ok=${conf.ok} detail=${conf.detail} status=${conf.responseStatus}")
+                if (!MmsSendConfParser.isAccepted(confBytes)) {
+                    return@withContext MmsSendResult.Failed(
+                        "mmsc_rejected:${conf.detail}",
+                        retryable = conf.responseStatus == null ||
+                            (conf.responseStatus != null && conf.responseStatus >= 0xC0),
+                    )
+                }
+                request.providerMmsId?.let { moveProviderToSent(it) }
                 MmsSendResult.Ok(request.providerMmsId)
             } catch (t: Throwable) {
                 Log.w(TAG, "HTTP send failed", t)
@@ -176,10 +199,13 @@ class MmsTransportImpl(
     }
 
     private suspend fun sendViaSmsManager(providerMmsId: Long, subscriptionId: Int): Boolean {
-        val uri = Uri.withAppendedPath(Telephony.Mms.CONTENT_URI, providerMmsId.toString())
+        // Prefer outbox URI so MmsService composes from the correct box
+        val uri = Uri.withAppendedPath(Telephony.Mms.Outbox.CONTENT_URI, providerMmsId.toString())
+            .takeIf { uriExists(it) }
+            ?: Uri.withAppendedPath(Telephony.Mms.CONTENT_URI, providerMmsId.toString())
         val action = "${context.packageName}.MMS_SENT_$providerMmsId"
-        val resultCode = withTimeoutOrNull(DOWNLOAD_TIMEOUT_MS) {
-            awaitDownloadResult(action) {
+        val result = withTimeoutOrNull(DOWNLOAD_TIMEOUT_MS) {
+            awaitSendResult(action) {
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_MUTABLE else 0
                 val pi = PendingIntent.getBroadcast(
@@ -191,14 +217,82 @@ class MmsTransportImpl(
                 smsManager(subscriptionId).sendMultimediaMessage(
                     context,
                     uri,
-                    /* locationUrl */ null,
+                    /* locationUrl */ null, // use APN MMSC
                     /* configOverrides */ null,
                     pi,
                 )
             }
         }
-        Log.i(TAG, "SmsManager send resultCode=$resultCode for mmsId=$providerMmsId")
-        return resultCode == android.app.Activity.RESULT_OK
+        Log.i(
+            TAG,
+            "SmsManager send resultCode=${result?.resultCode} httpStatus=${result?.httpStatus} " +
+                "uri=$uri mmsId=$providerMmsId",
+        )
+        return result?.resultCode == android.app.Activity.RESULT_OK
+    }
+
+    private data class SendIntentResult(val resultCode: Int, val httpStatus: Int)
+
+    private suspend fun awaitSendResult(action: String, start: () -> Unit): SendIntentResult =
+        suspendCancellableCoroutine { cont ->
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    val http = intent?.getIntExtra(SmsManager.EXTRA_MMS_HTTP_STATUS, -1) ?: -1
+                    try {
+                        context.unregisterReceiver(this)
+                    } catch (_: Exception) {
+                    }
+                    if (cont.isActive) cont.resume(SendIntentResult(resultCode, http))
+                }
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    context.registerReceiver(receiver, IntentFilter(action), Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    context.registerReceiver(receiver, IntentFilter(action))
+                }
+                start()
+            } catch (t: Throwable) {
+                try {
+                    context.unregisterReceiver(receiver)
+                } catch (_: Exception) {
+                }
+                cont.resume(SendIntentResult(android.app.Activity.RESULT_CANCELED, -1))
+                return@suspendCancellableCoroutine
+            }
+            cont.invokeOnCancellation {
+                try {
+                    context.unregisterReceiver(receiver)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+    private fun uriExists(uri: Uri): Boolean {
+        return try {
+            context.contentResolver.query(uri, arrayOf(Telephony.Mms._ID), null, null, null)
+                ?.use { it.moveToFirst() } == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun moveProviderToSent(providerMmsId: Long) {
+        try {
+            val values = ContentValues().apply {
+                put(Telephony.Mms.MESSAGE_BOX, Telephony.Mms.MESSAGE_BOX_SENT)
+            }
+            val n = context.contentResolver.update(
+                Uri.withAppendedPath(Telephony.Mms.CONTENT_URI, providerMmsId.toString()),
+                values,
+                null,
+                null,
+            )
+            Log.i(TAG, "Moved mms/$providerMmsId to sent (rows=$n)")
+        } catch (t: Throwable) {
+            Log.w(TAG, "moveProviderToSent failed", t)
+        }
     }
 
     private fun httpPost(
@@ -229,18 +323,19 @@ class MmsTransportImpl(
             conn.doOutput = true
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/vnd.wap.mms-message")
+            conn.setRequestProperty("Accept", "*/*, application/vnd.wap.mms-message")
             conn.setRequestProperty("Content-Length", body.size.toString())
             applyMmsHeaders(conn, apn)
             conn.outputStream.use { it.write(body) }
-            conn.connect()
             val code = conn.responseCode
             if (code !in 200..299) {
                 val err = conn.errorStream?.readBytes()?.decodeToString()?.take(200)
                 conn.disconnect()
                 throw IllegalStateException("http_$code:${err.orEmpty()}")
             }
-            val resp = conn.inputStream.use { it.readBytes() }
+            val resp = runCatching { conn.inputStream.use { it.readBytes() } }.getOrDefault(ByteArray(0))
             conn.disconnect()
+            Log.i(TAG, "HTTP POST mmsc response code=$code bytes=${resp.size}")
             return resp
         } finally {
             if (bound) {

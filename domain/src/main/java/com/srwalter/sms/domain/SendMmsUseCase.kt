@@ -1,5 +1,6 @@
 package com.srwalter.sms.domain
 
+import com.srwalter.sms.common.PhoneNormalize
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.MmsFeatureFlags
 import com.srwalter.sms.domain.ports.MmsSendRequest
@@ -33,7 +34,10 @@ class SendMmsUseCase(
         subscriptionId: Int = -1,
         force: Boolean = false,
     ): SendMmsOutcome {
-        val cleaned = recipients.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleaned = recipients
+            .map { PhoneNormalize.normalize(it.trim()) }
+            .filter { it.isNotEmpty() }
+            .distinct()
         if (cleaned.isEmpty()) {
             return SendMmsOutcome(null, MmsSendResult.Failed("no_recipients", retryable = false))
         }

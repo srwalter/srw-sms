@@ -282,12 +282,18 @@ class MessagingViewModel @Inject constructor(
                 parts = parts,
                 force = true,
             )
-            _sendFeedback.value = when (val r = outcome.result) {
-                is MmsSendResult.Ok -> "MMS sent"
-                is MmsSendResult.WaitingForMobileData -> "Need mobile data: ${r.detail}"
-                is MmsSendResult.Failed -> "MMS failed: ${r.detail}"
-            }
+            _sendFeedback.value = formatSendResult(outcome.result)
             onDone(outcome.message?.threadId)
+        }
+    }
+
+    private fun formatSendResult(r: MmsSendResult): String = when (r) {
+        is MmsSendResult.Ok -> "MMS accepted by carrier"
+        is MmsSendResult.WaitingForMobileData -> "Need mobile data: ${r.detail}"
+        is MmsSendResult.Failed -> when {
+            r.detail.startsWith("mmsc_rejected") ->
+                "Carrier rejected MMS (${r.detail.removePrefix("mmsc_rejected:")})"
+            else -> "MMS failed: ${r.detail}"
         }
     }
 
@@ -344,11 +350,7 @@ class MessagingViewModel @Inject constructor(
                     parts = parts,
                     force = true,
                 )
-                _sendFeedback.value = when (val r = outcome.result) {
-                    is MmsSendResult.Ok -> "MMS sent"
-                    is MmsSendResult.WaitingForMobileData -> "Need mobile data: ${r.detail}"
-                    is MmsSendResult.Failed -> "MMS failed: ${r.detail}"
-                }
+                _sendFeedback.value = formatSendResult(outcome.result)
                 onDone(outcome.result is MmsSendResult.Ok)
                 return@launch
             }

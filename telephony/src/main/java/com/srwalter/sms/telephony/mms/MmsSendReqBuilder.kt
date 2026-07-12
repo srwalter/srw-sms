@@ -1,55 +1,69 @@
 package com.srwalter.sms.telephony.mms
 
+import com.srwalter.sms.common.PhoneNormalize
 import com.srwalter.sms.model.AttachmentDraft
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 
 /**
- * Minimal binary m-send-req PDU (PR15).
- * Enough for text + image parts over HTTP POST to MMSC.
+ * Binary m-send-req PDU (OMA-TS-MMS-ENC / WSP style) for HTTP POST to MMSC.
+ *
+ * Structure mirrors AOSP PduComposer enough for text + image parts with
+ * application/vnd.wap.multipart.mixed body.
  */
 object MmsSendReqBuilder {
 
-    private const val MESSAGE_TYPE = 0x8C
+    private const val X_MMS_MESSAGE_TYPE = 0x8C
     private const val MESSAGE_TYPE_SEND_REQ = 0x80
-    private const val TRANSACTION_ID = 0x98
-    private const val MMS_VERSION = 0x8D
+    private const val X_MMS_TRANSACTION_ID = 0x98
+    private const val X_MMS_MMS_VERSION = 0x8D
     private const val MMS_VERSION_1_2 = 0x92
+    private const val FROM = 0x89
     private const val TO = 0x97
     private const val SUBJECT = 0x96
     private const val CONTENT_TYPE = 0x84
-    private const val FROM = 0x89
     private const val DATE = 0x85
     private const val DELIVERY_REPORT = 0x86
     private const val READ_REPORT = 0x90
     private const val PRIORITY = 0x8F
     private const val MESSAGE_CLASS = 0x8A
 
+    // WSP well-known content types (short-integer form = value | 0x80)
+    private const val CT_TEXT_PLAIN = 0x83 // 0x03
+    private const val CT_IMAGE_JPEG = 0x9E // 0x1E
+    private const val CT_IMAGE_GIF = 0x9D // 0x1D
+    private const val CT_IMAGE_PNG = 0xA0 // 0x20? actually png is 0x20 → 0xA0
+    private const val CT_MULTIPART_MIXED = 0xA3 // 0x23
+
     fun build(
         recipients: List<String>,
         subject: String?,
         body: String,
         parts: List<AttachmentDraft>,
-        transactionId: String = "T${UUID.randomUUID().toString().take(12)}",
+        transactionId: String = "T${UUID.randomUUID().toString().replace("-", "").take(12)}",
     ): ByteArray {
         val out = ByteArrayOutputStream()
-        // Headers
-        out.write(MESSAGE_TYPE)
+
+        out.write(X_MMS_MESSAGE_TYPE)
         out.write(MESSAGE_TYPE_SEND_REQ)
-        out.write(TRANSACTION_ID)
+
+        out.write(X_MMS_TRANSACTION_ID)
         writeTextString(out, transactionId)
-        out.write(MMS_VERSION)
+
+        out.write(X_MMS_MMS_VERSION)
         out.write(MMS_VERSION_1_2)
 
-        // From insert-address-token (0x81 in address-present empty self)
+        // From: Insert-address-token (let MMSC fill MSISDN)
         out.write(FROM)
-        out.write(1) // value-length
-        out.write(0x81) // insert-address-token
+        out.write(0x01) // Value-length = 1
+        out.write(0x81) // Insert-address-token
 
-        for (r in recipients) {
+        for (raw in recipients) {
+            val e164 = PhoneNormalize.normalize(raw)
+            if (e164.isBlank()) continue
             out.write(TO)
-            writeEncodedAddress(out, r)
+            writeEncodedStringAddress(out, e164)
         }
 
         if (!subject.isNullOrBlank()) {
@@ -58,92 +72,119 @@ object MmsSendReqBuilder {
         }
 
         out.write(MESSAGE_CLASS)
-        out.write(0x80) // personal
+        out.write(0x80) // Personal
         out.write(PRIORITY)
-        out.write(0x81) // normal
+        out.write(0x81) // Normal
         out.write(DELIVERY_REPORT)
-        out.write(0x81) // no
+        out.write(0x81) // No
         out.write(READ_REPORT)
-        out.write(0x81) // no
+        out.write(0x81) // No
 
-        // Date (absolute)
-        val nowSec = System.currentTimeMillis() / 1000L
         out.write(DATE)
-        writeLongInteger(out, nowSec)
+        writeLongInteger(out, System.currentTimeMillis() / 1000L)
 
-        // Body parts
-        val bodyParts = ArrayList<Pair<String, ByteArray>>()
-        if (body.isNotBlank()) {
-            bodyParts += "text/plain" to body.toByteArray(Charsets.UTF_8)
-        }
-        parts.forEach { p ->
-            val data = runCatching { File(p.localPath).readBytes() }.getOrNull() ?: return@forEach
-            bodyParts += p.contentType to data
-        }
-        if (bodyParts.isEmpty()) {
-            bodyParts += "text/plain" to ByteArray(0)
-        }
+        val bodyParts = buildBodyParts(body, parts)
 
-        // Content-Type: application/vnd.wap.multipart.mixed with nEntries
+        // Content-Type: application/vnd.wap.multipart.mixed (short-integer)
         out.write(CONTENT_TYPE)
-        // Constrained media short integer for application/vnd.wap.multipart.mixed = 0xA3
-        // Or text form — use expanded:
-        writeContentTypeMultipartMixed(out, bodyParts.size)
+        out.write(CT_MULTIPART_MIXED)
 
-        // Multipart: nEntries then each part
+        // Multipart body: nEntries + parts
         writeUintvar(out, bodyParts.size)
-        bodyParts.forEachIndexed { index, (ct, data) ->
-            writePart(out, ct, data, index)
+        bodyParts.forEachIndexed { index, part ->
+            writeMultipartEntry(out, part.contentType, part.data, index, part.name)
         }
 
         return out.toByteArray()
     }
 
-    private fun writePart(out: ByteArrayOutputStream, contentType: String, data: ByteArray, index: Int) {
+    private data class BodyPart(val contentType: String, val data: ByteArray, val name: String)
+
+    private fun buildBodyParts(body: String, parts: List<AttachmentDraft>): List<BodyPart> {
+        val list = ArrayList<BodyPart>()
+        if (body.isNotBlank()) {
+            list += BodyPart("text/plain", body.toByteArray(Charsets.UTF_8), "text_0.txt")
+        }
+        parts.forEachIndexed { i, p ->
+            val data = runCatching { File(p.localPath).readBytes() }.getOrNull() ?: return@forEachIndexed
+            if (data.isEmpty()) return@forEachIndexed
+            list += BodyPart(p.contentType, data, p.fileName.ifBlank { "part$i" })
+        }
+        if (list.isEmpty()) {
+            list += BodyPart("text/plain", ByteArray(0), "empty.txt")
+        }
+        return list
+    }
+
+    /**
+     * WSP multipart entry: HeadersLen, DataLen, Headers, Data.
+     * Headers start with Content-Type value (no field name).
+     */
+    private fun writeMultipartEntry(
+        out: ByteArrayOutputStream,
+        contentType: String,
+        data: ByteArray,
+        index: Int,
+        name: String,
+    ) {
         val headers = ByteArrayOutputStream()
-        // Content-Type as text-string
-        writeTextString(headers, contentType)
-        // Content-ID
-        headers.write(0xC0) // Content-ID well-known in WSP for multiparts sometimes as text
-        writeTextString(headers, "<part$index>")
+        writePartContentType(headers, contentType)
+        // Content-Location (well-known 0x8E in some stacks as 0x0E|0x80) — use text param via name
+        // Content-ID as well-known 0x40 → 0xC0, value = Quoted-string
+        headers.write(0xC0)
+        writeQuotedString(headers, "part$index")
+        // Content-Location 0x0E → 0x8E
+        headers.write(0x8E)
+        writeTextString(headers, name)
 
         val headerBytes = headers.toByteArray()
-        // headersLen, dataLen
         writeUintvar(out, headerBytes.size)
         writeUintvar(out, data.size)
         out.write(headerBytes)
         out.write(data)
     }
 
-    private fun writeContentTypeMultipartMixed(out: ByteArrayOutputStream, nParts: Int) {
-        // Value-length + media type text
-        val media = "application/vnd.wap.multipart.mixed".toByteArray(Charsets.ISO_8859_1)
-        // length = media + null
-        val len = media.size + 1
-        if (len < 31) {
-            out.write(len)
-        } else {
-            out.write(31)
-            writeUintvar(out, len)
+    private fun writePartContentType(out: ByteArrayOutputStream, contentType: String) {
+        val short = when (contentType.lowercase()) {
+            "text/plain" -> CT_TEXT_PLAIN
+            "image/jpeg", "image/jpg" -> CT_IMAGE_JPEG
+            "image/gif" -> CT_IMAGE_GIF
+            "image/png" -> CT_IMAGE_PNG
+            else -> null
         }
-        out.write(media)
-        out.write(0)
+        if (short != null) {
+            out.write(short)
+        } else {
+            // Extension-media = *TEXT End-of-string
+            writeTextString(out, contentType)
+        }
     }
 
-    private fun writeEncodedAddress(out: ByteArrayOutputStream, address: String) {
-        val addr = if (address.contains("/TYPE=")) address else "$address/TYPE=PLMN"
-        val bytes = addr.toByteArray(Charsets.ISO_8859_1)
-        // value-length = 1 (address-present) + text + null  — simplified as text-string only
-        writeTextString(out, addr)
-    }
-
+    /** Encoded-string-value as Text-string for To/From when no charset. */
     private fun writeEncodedString(out: ByteArrayOutputStream, value: String) {
         writeTextString(out, value)
     }
 
+    /** To address as Text-string "nationalOrE164/TYPE=PLMN" (AOSP EncodedStringValue style). */
+    private fun writeEncodedStringAddress(out: ByteArrayOutputStream, e164: String) {
+        val digits = e164.removePrefix("+").filter { it.isDigit() }
+        val addr = if (digits.isNotEmpty()) "$digits/TYPE=PLMN" else e164
+        writeTextString(out, addr)
+    }
+
     private fun writeTextString(out: ByteArrayOutputStream, value: String) {
-        val bytes = value.toByteArray(Charsets.ISO_8859_1)
+        // Quote if first byte would be > 127
+        val bytes = value.toByteArray(Charsets.US_ASCII)
+        if (bytes.isNotEmpty() && (bytes[0].toInt() and 0xFF) > 127) {
+            out.write(0x7F)
+        }
         out.write(bytes)
+        out.write(0)
+    }
+
+    private fun writeQuotedString(out: ByteArrayOutputStream, value: String) {
+        out.write('"'.code)
+        out.write(value.toByteArray(Charsets.US_ASCII))
         out.write(0)
     }
 
@@ -155,7 +196,7 @@ object MmsSendReqBuilder {
             v = v ushr 8
         } while (v > 0)
         out.write(bytes.size)
-        bytes.forEach { out.write(it.toInt()) }
+        bytes.forEach { out.write(it.toInt() and 0xFF) }
     }
 
     private fun writeUintvar(out: ByteArrayOutputStream, value: Int) {
