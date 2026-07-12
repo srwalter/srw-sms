@@ -351,6 +351,10 @@ class MmsTransportImpl(
     /**
      * HTTP GET on the held MMS network. Keeps process bound for the full
      * connect+read so proxy sockets stay on the MMS APN.
+     *
+     * AT&T (and many carriers): content-location is a private MMSC IP that is
+     * only reachable via the APN MMS proxy (e.g. proxy.mobile.att.net:80).
+     * Direct TCP to 166.137.x times out from the UE data address.
      */
     private fun httpGet(
         network: Network,
@@ -364,7 +368,6 @@ class MmsTransportImpl(
             null
         }
 
-        // Prefer bind for entire request — required for proxy sockets and some OEM stacks.
         val bound = try {
             cm.bindProcessToNetwork(network)
             true
@@ -375,30 +378,36 @@ class MmsTransportImpl(
 
         try {
             val url = URL(contentLocation)
-            val proxyHost = apn?.proxyHost?.takeIf { it.isNotBlank() }
-            val proxyPort = apn?.proxyPort?.takeIf { it > 0 } ?: 80
+            val resolvedApn = apn ?: guessAttApnIfNeeded(contentLocation)
+            val proxyHost = resolvedApn?.proxyHost?.takeIf { it.isNotBlank() }
+            val proxyPort = resolvedApn?.proxyPort?.takeIf { it > 0 } ?: 80
 
-            // Try direct on Network first (MMSC IPs are often only on MMS APN).
-            // If APN lists a proxy, try proxy second only if direct fails — many modern
-            // carriers route MMSC without an app-visible proxy once the APN is up.
+            Log.i(
+                TAG,
+                "HTTP GET apn=${resolvedApn?.apnName} proxyHost=$proxyHost proxyPort=$proxyPort " +
+                    "mmsc=${resolvedApn?.mmsc}",
+            )
+
+            // Proxy FIRST when present — direct to MMSC IP usually black-holes on AT&T.
             val attempts = buildList {
-                add("direct" to null as Proxy?)
                 if (proxyHost != null) {
-                    add(
-                        "proxy" to Proxy(
-                            Proxy.Type.HTTP,
-                            InetSocketAddress(proxyHost, proxyPort),
-                        ),
-                    )
+                    val addr = resolveProxyAddress(network, proxyHost, proxyPort)
+                    add("proxy:$proxyHost:$proxyPort" to Proxy(Proxy.Type.HTTP, addr))
                 }
+                add("direct" to null as Proxy?)
             }
 
             var lastError: Throwable? = null
             for ((label, proxy) in attempts) {
                 try {
-                    Log.i(TAG, "HTTP GET attempt=$label url=${contentLocation.take(80)}")
-                    val conn = openConn(network, url, proxy, bound)
-                    applyMmsHeaders(conn, apn)
+                    val timeout = if (proxy == null && proxyHost != null) {
+                        DIRECT_FALLBACK_TIMEOUT_MS // fail over quickly if proxy was preferred
+                    } else {
+                        CONNECT_TIMEOUT_MS
+                    }
+                    Log.i(TAG, "HTTP GET attempt=$label url=${contentLocation.take(100)}")
+                    val conn = openConn(network, url, proxy, bound, timeout)
+                    applyMmsHeaders(conn, resolvedApn)
                     conn.connect()
                     val code = conn.responseCode
                     if (code !in 200..299) {
@@ -426,29 +435,68 @@ class MmsTransportImpl(
         }
     }
 
+    /**
+     * Resolve proxy hostname on the MMS network so we don't use Wi‑Fi DNS
+     * for a host that only exists on the carrier network.
+     */
+    private fun resolveProxyAddress(network: Network, host: String, port: Int): InetSocketAddress {
+        return try {
+            val addrs = network.getAllByName(host)
+            if (addrs.isNotEmpty()) {
+                Log.i(TAG, "Resolved proxy $host → ${addrs[0].hostAddress} on MMS network")
+                InetSocketAddress(addrs[0], port)
+            } else {
+                InetSocketAddress(host, port)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Proxy DNS on MMS network failed for $host; using unresolved", t)
+            InetSocketAddress.createUnresolved(host, port)
+        }
+    }
+
+    /**
+     * Device APN table shows AT&T-style proxy; content-location hosts in 166.137/16
+     * are AT&T MMSC. If resolver missed the row, still try the known proxy.
+     */
+    private fun guessAttApnIfNeeded(contentLocation: String): MmsApnInfo? {
+        val host = runCatching { URL(contentLocation).host }.getOrNull() ?: return null
+        if (!host.startsWith("166.137.") && !host.contains("att.net", ignoreCase = true)) {
+            return null
+        }
+        Log.i(TAG, "Using AT&T MMS proxy fallback for host=$host")
+        return MmsApnInfo(
+            mmsc = "http://mmsc.mobile.att.net/",
+            proxyHost = "proxy.mobile.att.net",
+            proxyPort = 80,
+            user = null,
+            password = null,
+            apnName = "att-fallback",
+        )
+    }
+
     private fun openConn(
         network: Network,
         url: URL,
         proxy: Proxy?,
         processBound: Boolean,
+        connectTimeoutMs: Int,
     ): HttpURLConnection {
         return when {
             proxy != null && processBound ->
                 url.openConnection(proxy) as HttpURLConnection
             proxy != null -> {
-                // Without process bind, try Network.openConnection then hope proxy is APN-side.
-                // Explicit Proxy without bind often causes EPERM on restricted MMS nets.
+                // Bound process preferred; without it proxy may use wrong interface.
                 try {
-                    network.openConnection(url) as HttpURLConnection
-                } catch (_: Exception) {
                     url.openConnection(proxy) as HttpURLConnection
+                } catch (_: Exception) {
+                    network.openConnection(url) as HttpURLConnection
                 }
             }
             else ->
                 network.openConnection(url) as HttpURLConnection
         }.also { conn ->
             conn.instanceFollowRedirects = false
-            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.connectTimeout = connectTimeoutMs
             conn.readTimeout = READ_TIMEOUT_MS
             conn.requestMethod = "GET"
         }
@@ -481,6 +529,7 @@ class MmsTransportImpl(
     companion object {
         private const val TAG = "MmsTransport"
         private const val CONNECT_TIMEOUT_MS = 30_000
+        private const val DIRECT_FALLBACK_TIMEOUT_MS = 8_000
         private const val READ_TIMEOUT_MS = 90_000
         private const val DOWNLOAD_TIMEOUT_MS = 120_000L
         private const val MAX_BYTES = 2 * 1024 * 1024
