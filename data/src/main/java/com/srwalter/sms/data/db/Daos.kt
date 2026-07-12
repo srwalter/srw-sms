@@ -224,13 +224,20 @@ interface MmsPendingDao {
     @Query("SELECT * FROM mms_pending ORDER BY received_at_epoch_ms DESC")
     fun observeAll(): Flow<List<MmsPendingEntity>>
 
+    /** Hide rows that finished ingest (DOWNLOADED with a Room message link). */
+    @Query(
+        "SELECT * FROM mms_pending WHERE NOT (status = 'DOWNLOADED' AND message_id IS NOT NULL) " +
+            "ORDER BY received_at_epoch_ms DESC",
+    )
+    fun observeIncomplete(): Flow<List<MmsPendingEntity>>
+
     @Query("SELECT COUNT(*) FROM mms_pending WHERE status IN ('PENDING','WAITING_FOR_MOBILE_DATA','DOWNLOADING','DISABLED')")
     fun observeActiveCount(): Flow<Int>
 
     @Query("SELECT * FROM mms_pending WHERE status = :status ORDER BY received_at_epoch_ms DESC")
     suspend fun listByStatus(status: String): List<MmsPendingEntity>
 
-@Query("UPDATE mms_pending SET status = :status, status_detail = :detail WHERE id = :id")
+    @Query("UPDATE mms_pending SET status = :status, status_detail = :detail WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String, detail: String?)
 
     @Query(
@@ -251,6 +258,9 @@ interface MmsPendingDao {
 
     @Query("UPDATE mms_pending SET attempt_count = attempt_count + 1 WHERE id = :id")
     suspend fun incrementAttempts(id: Long)
+
+    @Query("DELETE FROM mms_pending WHERE id = :id")
+    suspend fun delete(id: Long)
 }
 
 @Dao

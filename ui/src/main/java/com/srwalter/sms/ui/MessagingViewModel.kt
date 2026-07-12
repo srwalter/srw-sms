@@ -92,7 +92,8 @@ class MessagingViewModel @Inject constructor(
     val mmsEnabled: StateFlow<Boolean> = mmsFeatureFlags.observeMmsEnabled()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
-    val mmsPending: StateFlow<List<MmsPending>> = mmsPendingRepository.observeAll()
+    /** Incomplete queue only — fully ingested rows are deleted / filtered out. */
+    val mmsPending: StateFlow<List<MmsPending>> = mmsPendingRepository.observeIncomplete()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val mmsPendingCount: StateFlow<Int> = mmsPendingRepository.observePendingCount()

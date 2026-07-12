@@ -15,6 +15,9 @@ interface MmsPendingRepository {
 
     fun observeAll(): Flow<List<MmsPending>>
 
+    /** Incomplete notifications only (excludes fully ingested DOWNLOADED rows). */
+    fun observeIncomplete(): Flow<List<MmsPending>>
+
     fun observePendingCount(): Flow<Int>
 
     suspend fun updateStatus(id: Long, status: MmsPendingStatus, detail: String? = null)
@@ -33,6 +36,9 @@ interface MmsPendingRepository {
         attempts: Int,
         messageId: Long? = null,
     )
+
+    /** Remove a pending row after successful ingest into a conversation. */
+    suspend fun delete(id: Long)
 }
 
 /** Parsed part from RetrieveConf before app-file write. */

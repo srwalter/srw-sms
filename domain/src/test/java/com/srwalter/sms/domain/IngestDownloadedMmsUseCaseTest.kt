@@ -52,8 +52,9 @@ class IngestDownloadedMmsUseCaseTest {
             localPath = "/tmp/rc.bin",
         )
         val pendingRepo = object : MmsPendingRepository by EmptyPendingRepo {
-            private var row = pending
-            override suspend fun getById(id: Long) = row.takeIf { it.id == id }
+            private var row: MmsPending? = pending
+            var deleted = false
+            override suspend fun getById(id: Long) = row?.takeIf { it.id == id }
             override suspend fun markDownloadResult(
                 id: Long,
                 status: MmsPendingStatus,
@@ -62,13 +63,17 @@ class IngestDownloadedMmsUseCaseTest {
                 attempts: Int,
                 messageId: Long?,
             ) {
-                row = row.copy(
+                row = row?.copy(
                     status = status,
                     statusDetail = detail,
                     localPath = localPath,
                     attemptCount = attempts,
                     messageId = messageId,
                 )
+            }
+            override suspend fun delete(id: Long) {
+                deleted = true
+                row = null
             }
         }
         val messages = RecordingMessageRepo()
@@ -142,6 +147,8 @@ class IngestDownloadedMmsUseCaseTest {
         assertEquals(2, messages.drafts.first().attachments.size)
         assertTrue(acked)
         assertEquals(55L, messages.drafts.first().providerMmsId)
+        assertTrue("pending row should be deleted after successful ingest", pendingRepo.deleted)
+        assertEquals(null, pendingRepo.getById(1))
     }
 
     private object EmptyPendingRepo : MmsPendingRepository {
@@ -149,6 +156,7 @@ class IngestDownloadedMmsUseCaseTest {
         override suspend fun findByTransactionId(transactionId: String) = null
         override suspend fun findByContentLocation(url: String) = null
         override fun observeAll(): Flow<List<MmsPending>> = flowOf(emptyList())
+        override fun observeIncomplete(): Flow<List<MmsPending>> = flowOf(emptyList())
         override fun observePendingCount(): Flow<Int> = flowOf(0)
         override suspend fun updateStatus(id: Long, status: MmsPendingStatus, detail: String?) = Unit
         override suspend fun listByStatus(status: MmsPendingStatus) = emptyList<MmsPending>()
@@ -162,6 +170,7 @@ class IngestDownloadedMmsUseCaseTest {
             attempts: Int,
             messageId: Long?,
         ) = Unit
+        override suspend fun delete(id: Long) = Unit
     }
 
     private class RecordingMessageRepo : MessageRepository {

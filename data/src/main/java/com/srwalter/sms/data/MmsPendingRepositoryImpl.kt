@@ -26,6 +26,9 @@ class MmsPendingRepositoryImpl(
     override fun observeAll(): Flow<List<MmsPending>> =
         dao.observeAll().map { list -> list.map { it.toModel() } }
 
+    override fun observeIncomplete(): Flow<List<MmsPending>> =
+        dao.observeIncomplete().map { list -> list.map { it.toModel() } }
+
     override fun observePendingCount(): Flow<Int> = dao.observeActiveCount()
 
     override suspend fun updateStatus(id: Long, status: MmsPendingStatus, detail: String?) {
@@ -52,6 +55,10 @@ class MmsPendingRepositoryImpl(
         messageId: Long?,
     ) {
         dao.updateDownloadResult(id, status.name, detail, localPath, attempts, messageId)
+    }
+
+    override suspend fun delete(id: Long) {
+        dao.delete(id)
     }
 
     private fun MmsPending.toEntity() = MmsPendingEntity(

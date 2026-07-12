@@ -217,6 +217,12 @@ class DownloadMmsUseCaseTest {
         override suspend fun findByTransactionId(transactionId: String): MmsPending? = null
         override suspend fun findByContentLocation(url: String): MmsPending? = null
         override fun observeAll(): Flow<List<MmsPending>> = MutableStateFlow(store.values.toList())
+        override fun observeIncomplete(): Flow<List<MmsPending>> =
+            MutableStateFlow(
+                store.values.filterNot {
+                    it.status == MmsPendingStatus.DOWNLOADED && it.messageId != null
+                }.toList(),
+            )
         override fun observePendingCount(): Flow<Int> = flowOf(store.size)
         override suspend fun updateStatus(id: Long, status: MmsPendingStatus, detail: String?) {
             store[id] = store.getValue(id).copy(status = status, statusDetail = detail)
@@ -246,6 +252,9 @@ class DownloadMmsUseCaseTest {
                 attemptCount = attempts,
                 messageId = messageId ?: store.getValue(id).messageId,
             )
+        }
+        override suspend fun delete(id: Long) {
+            store.remove(id)
         }
     }
 

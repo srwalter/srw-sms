@@ -75,6 +75,7 @@ class IngestDownloadedMmsUseCase(
                 attempts = pending.attemptCount,
                 messageId = existing.id,
             )
+            pendingRepository.delete(pendingId)
             return IngestMmsMessageResult(existing, thread, thread?.folder, duplicate = true, detail = "duplicate_key")
         }
 
@@ -159,6 +160,8 @@ class IngestDownloadedMmsUseCase(
             attempts = pending.attemptCount,
             messageId = message.id,
         )
+        // Fully ingested into a conversation — drop from the pending queue.
+        pendingRepository.delete(pendingId)
 
         // Soft-fail NotifyResp
         runCatching {
