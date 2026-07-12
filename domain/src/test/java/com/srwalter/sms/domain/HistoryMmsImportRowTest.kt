@@ -28,11 +28,13 @@ class HistoryMmsImportRowTest {
             attachments = listOf(
                 AttachmentDraft(0, "image/jpeg", "a.jpg", "/files/mms/import_42/0_a.jpg", 100),
             ),
+            recipients = listOf("+15551212", "+15553434"),
         )
         assertEquals(42L, row.providerMmsId)
         assertTrue(row.isInbound)
         assertEquals(1, row.attachments.size)
         assertTrue(row.attachments.first().localPath.contains("import_42"))
+        assertEquals(2, row.recipients.size)
     }
 
     @Test

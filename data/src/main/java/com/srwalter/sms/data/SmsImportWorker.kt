@@ -32,6 +32,7 @@ class SmsImportHelper(
     private val messageRepository: MessageRepository,
     private val contactRepository: ContactRepository,
     private val gates: ProviderWriteGates,
+    private val selfNumbers: () -> Set<String> = { emptySet() },
 ) {
     suspend fun importOnce(
         db: com.srwalter.sms.data.db.SrwSmsDatabase,
@@ -150,8 +151,13 @@ class SmsImportHelper(
 
             // PR16: best-effort MMS history after SMS (same single-flight lock)
             val mmsImported = try {
-                MmsImportHelper(context, messageRepository, gates).importMms(
-                    maxMessages = maxMessages?.coerceAtMost(200) ?: 200,
+                MmsImportHelper(
+                    context,
+                    messageRepository,
+                    gates,
+                    selfNumbers = selfNumbers,
+                ).importMms(
+                    maxMessages = maxMessages?.coerceAtMost(500) ?: 500,
                     pendingDeletes = pendingDeletes,
                 )
             } catch (t: Throwable) {
@@ -163,8 +169,20 @@ class SmsImportHelper(
                 ImportProgressStore.update(processed = processed, imported = imported, total = total)
             }
 
-            // Contact titles: once per unique address among imported set
+            // Contact titles: every address in each SMS thread key (group peers via refresh below)
             applyContactsForImportedAddresses(addressKeysTouched, contactCache)
+            // Full refresh so group MMS threads just imported get contact_id on all peers
+            runCatching {
+                messageRepository.refreshContactLinks { addr ->
+                    contactCache.getOrPut(addr) {
+                        try {
+                            contactRepository.resolve(addr)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                }
+            }
 
             // Collapse threads that differ only by phone format (502… vs +1502…)
             val merged = messageRepository.rekeyAndMergeDuplicateThreads()
@@ -199,30 +217,27 @@ class SmsImportHelper(
         addressKeys: Set<String>,
         contactCache: MutableMap<String, ResolvedContact?>,
     ) {
-        // We only have address keys here; resolve using raw addresses from threads via repo.
-        // Prefer resolving by scanning thread display/address from keys when possible.
-        // Keys may be single normalized numbers — use as lookup address.
         for (key in addressKeys) {
-            // normalizedAddressKey for 1:1 is a single normalized address
-            val address = key.substringBefore('\u001F')
-            if (address.isBlank()) continue
-            val contact = contactCache.getOrPut(address) {
-                try {
-                    contactRepository.resolve(address)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "contact resolve failed for $address", t)
-                    null
-                }
-            } ?: continue
-            val title = contact.displayName?.takeIf { it.isNotBlank() } ?: continue
             val thread = messageRepository.getThreadByAddressKey(key) ?: continue
-            messageRepository.linkContact(
-                threadId = thread.id,
-                address = address,
-                contactId = contact.contactId,
-                displayName = title,
-                photoUri = contact.photoUri,
-            )
+            val addresses = key.split('\u001F').filter { it.isNotEmpty() }
+            for (address in addresses) {
+                if (address.any { it.isLetter() }) continue
+                val contact = contactCache.getOrPut(address) {
+                    try {
+                        contactRepository.resolve(address)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "contact resolve failed for $address", t)
+                        null
+                    }
+                } ?: continue
+                messageRepository.linkContact(
+                    threadId = thread.id,
+                    address = address,
+                    contactId = contact.contactId,
+                    displayName = contact.displayName,
+                    photoUri = contact.photoUri,
+                )
+            }
         }
     }
 

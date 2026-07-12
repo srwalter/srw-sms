@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.Telephony
 import android.util.Log
 import com.srwalter.sms.common.PhoneNormalize
+import com.srwalter.sms.domain.GroupParticipants
 import com.srwalter.sms.domain.Idempotency
 import com.srwalter.sms.domain.ports.HistoryMmsImportRow
 import com.srwalter.sms.domain.ports.MessageRepository
@@ -14,11 +15,13 @@ import java.io.File
 /**
  * Best-effort MMS history import from Telephony provider (PR16).
  * Copies part bytes into files/mms/import_{id}/ for offline display.
+ * Group MMS: all addr rows (From/To/Cc) → remote participant set for thread key.
  */
 class MmsImportHelper(
     private val context: Context,
     private val messageRepository: MessageRepository,
     private val gates: ProviderWriteGates,
+    private val selfNumbers: () -> Set<String> = { emptySet() },
 ) {
     /**
      * @return number of newly imported MMS messages
@@ -61,8 +64,11 @@ class MmsImportHelper(
             return 0
         } ?: return 0
 
+        val self = selfNumbers()
         val chunk = ArrayList<HistoryMmsImportRow>(50)
         var imported = 0
+        var skippedNoAddr = 0
+        var groupCount = 0
         cursor.use {
             while (it.moveToNext()) {
                 val providerId = it.getLong(0)
@@ -79,19 +85,32 @@ class MmsImportHelper(
                 val subId = if (it.isNull(6)) -1 else it.getInt(6)
                 val isInbound = box == Telephony.Mms.MESSAGE_BOX_INBOX
 
-                val (address, sender) = resolveAddresses(providerId, isInbound)
-                if (address.isBlank()) continue
+                val roster = resolveRoster(providerId, isInbound, self)
+                if (roster.peers.isEmpty() && roster.sender.isBlank()) {
+                    skippedNoAddr++
+                    continue
+                }
+                if (roster.peers.size > 1) groupCount++
 
                 val body = extractTextBody(providerId)
                 val parts = copyParts(providerId)
+                val primary = roster.peers.firstOrNull()
+                    ?: roster.sender.takeIf { it.isNotBlank() }
+                    ?: continue
+                val sender = roster.sender.ifBlank { primary }
                 val key = Idempotency.sha256Hex(
-                    listOf("mms-import", providerId.toString(), address, dateMs.toString()).joinToString("|"),
+                    listOf(
+                        "mms-import",
+                        providerId.toString(),
+                        roster.peers.sorted().joinToString(",").ifBlank { primary },
+                        dateMs.toString(),
+                    ).joinToString("|"),
                 )
                 chunk.add(
                     HistoryMmsImportRow(
                         providerMmsId = providerId,
-                        address = PhoneNormalize.normalize(address),
-                        senderAddress = PhoneNormalize.normalize(sender.ifBlank { address }),
+                        address = primary,
+                        senderAddress = sender,
                         body = body,
                         subject = subject,
                         timestamp = dateMs,
@@ -101,6 +120,7 @@ class MmsImportHelper(
                         read = read,
                         idempotencyKey = key,
                         attachments = parts,
+                        recipients = roster.peers.ifEmpty { listOf(primary) },
                     ),
                 )
                 if (chunk.size >= 25) {
@@ -112,13 +132,20 @@ class MmsImportHelper(
         if (chunk.isNotEmpty()) {
             imported += messageRepository.importMmsHistoryBatch(chunk)
         }
-        Log.i(TAG, "MMS import complete: +$imported")
+        Log.i(TAG, "MMS import complete: +$imported groups≈$groupCount skippedNoAddr=$skippedNoAddr")
         return imported
     }
 
-    private fun resolveAddresses(mmsId: Long, isInbound: Boolean): Pair<String, String> {
+    /**
+     * Collect From/To/Cc from content://mms/{id}/addr and build remote peer list.
+     */
+    private fun resolveRoster(
+        mmsId: Long,
+        isInbound: Boolean,
+        self: Set<String>,
+    ): Roster {
         var from: String? = null
-        var to: String? = null
+        val tos = ArrayList<String>()
         try {
             context.contentResolver.query(
                 Uri.parse("content://mms/$mmsId/addr"),
@@ -133,23 +160,52 @@ class MmsImportHelper(
                     val addr = if (aIdx >= 0) c.getString(aIdx) else null
                     val type = if (tIdx >= 0) c.getInt(tIdx) else -1
                     if (addr.isNullOrBlank()) continue
+                    if (addr.equals("insert-address-token", ignoreCase = true)) continue
                     when (type) {
-                        137 -> from = addr // FROM
-                        151 -> if (to == null) to = addr // TO
+                        TYPE_FROM -> if (from == null) from = addr
+                        TYPE_TO, TYPE_CC, TYPE_BCC -> tos += addr
                     }
                 }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "addr query failed for $mmsId", t)
         }
-        return if (isInbound) {
-            val a = from ?: to ?: ""
-            a to (from ?: a)
+
+        val fromN = from?.let { PhoneNormalize.normalize(it) }?.takeIf { it.isNotEmpty() }
+        val toN = tos.map { PhoneNormalize.normalize(it) }.filter { it.isNotEmpty() }.distinct()
+
+        // Outbound: From is often missing or insert-token; peers are all To/Cc.
+        // Inbound: From is sender; peers = From + To − self.
+        val peers = if (isInbound) {
+            GroupParticipants.remoteParticipants(
+                from = fromN,
+                toAddresses = toN,
+                selfNumbers = self,
+            )
         } else {
-            val a = to ?: from ?: ""
-            a to a
+            // Sent: exclude self from To list; if only one To, that's the peer.
+            val remoteTo = toN.filter { addr ->
+                self.none { s -> PhoneNormalize.sameAddress(s, addr) }
+            }
+            when {
+                remoteTo.size >= 2 -> remoteTo
+                remoteTo.isNotEmpty() -> remoteTo
+                // No self knowledge: keep all To addresses as the group
+                toN.size >= 2 -> toN
+                toN.isNotEmpty() -> toN
+                fromN != null && self.none { PhoneNormalize.sameAddress(it, fromN) } -> listOf(fromN)
+                else -> emptyList()
+            }
         }
+
+        val sender = when {
+            isInbound -> fromN ?: peers.firstOrNull().orEmpty()
+            else -> peers.firstOrNull().orEmpty()
+        }
+        return Roster(sender = sender, peers = peers)
     }
+
+    private data class Roster(val sender: String, val peers: List<String>)
 
     private fun extractTextBody(mmsId: Long): String {
         val texts = ArrayList<String>()
@@ -243,5 +299,10 @@ class MmsImportHelper(
 
     companion object {
         private const val TAG = "MmsImport"
+        // PduHeaders / Telephony.Mms.Addr type values
+        private const val TYPE_BCC = 0x81 // 129
+        private const val TYPE_CC = 0x82 // 130
+        private const val TYPE_FROM = 0x89 // 137
+        private const val TYPE_TO = 0x97 // 151
     }
 }

@@ -668,16 +668,25 @@ class MessageRepositoryImpl(
 
             var inserted = 0
             for (row in toInsert) {
-                val addressKey = PhoneNormalize.normalizedAddressKey(listOf(row.address))
+                val peers = row.recipients
+                    .map { PhoneNormalize.normalize(it) }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .ifEmpty { listOf(PhoneNormalize.normalize(row.address)).filter { it.isNotEmpty() } }
+                if (peers.isEmpty()) continue
+                val addressKey = PhoneNormalize.normalizedAddressKey(peers)
+                val display = if (peers.size > 1) peers.joinToString(", ") else peers.first()
                 val threadId = ensureThread(
                     addressKey = addressKey,
-                    address = row.address,
+                    address = peers.first(),
                     providerThreadId = row.providerThreadId,
-                    displayName = row.address,
+                    displayName = display,
                     direction = if (row.isInbound) Direction.IN else Direction.OUT,
                     body = row.body.ifBlank { row.subject.orEmpty().ifBlank { "MMS" } },
                     timestamp = row.timestamp,
                     isSpam = false,
+                    recipients = peers,
+                    preferAddressKeyOverProvider = peers.size > 1,
                 )
                 val entity = MessageEntity(
                     thread_id = threadId,
@@ -685,7 +694,7 @@ class MessageRepositoryImpl(
                     idempotency_key = row.idempotencyKey,
                     type = "MMS",
                     direction = if (row.isInbound) Direction.IN.name else Direction.OUT.name,
-                    sender_address = row.senderAddress,
+                    sender_address = row.senderAddress.ifBlank { peers.first() },
                     body = row.body.ifBlank { row.subject.orEmpty().ifBlank { "(MMS)" } },
                     subject = row.subject,
                     timestamp = row.timestamp,
@@ -829,30 +838,86 @@ class MessageRepositoryImpl(
         timestamp: Long,
         isSpam: Boolean,
         recipients: List<String> = emptyList(),
+        /**
+         * When true (group import), do not attach a multi-peer message onto an existing
+         * 1:1 thread that only matches via provider_thread_id — rekey or create instead.
+         */
+        preferAddressKeyOverProvider: Boolean = false,
     ): Long {
-        val existing = threads.getByAddressKey(addressKey)
-            ?: providerThreadId?.let { threads.getByProviderThreadId(it) }
-        if (existing != null) {
-            val unreadBump = if (direction == Direction.IN) existing.unread_count + 1 else existing.unread_count
-            threads.update(
-                existing.copy(
-                    provider_thread_id = providerThreadId ?: existing.provider_thread_id,
-                    snippet = body.take(120),
-                    last_message_timestamp = maxOf(existing.last_message_timestamp, timestamp),
-                    last_inbound_timestamp = if (direction == Direction.IN) {
-                        maxOf(existing.last_inbound_timestamp, timestamp)
+        var existing = threads.getByAddressKey(addressKey)
+        if (existing == null && providerThreadId != null) {
+            val byProv = threads.getByProviderThreadId(providerThreadId)
+            if (byProv != null) {
+                if (preferAddressKeyOverProvider &&
+                    recipients.size > 1 &&
+                    byProv.normalized_address_key != addressKey
+                ) {
+                    // Upgrade a 1:1 provider-thread shell into the group key when free.
+                    val conflict = threads.getByAddressKey(addressKey)
+                    if (conflict != null) {
+                        existing = conflict
                     } else {
-                        existing.last_inbound_timestamp
+                        threads.update(
+                            byProv.copy(
+                                normalized_address_key = addressKey,
+                                is_group = true,
+                                participant_count = maxOf(
+                                    byProv.participant_count,
+                                    recipients.size,
+                                ),
+                                display_name = if (byProv.custom_title.isNullOrBlank()) {
+                                    displayName
+                                } else {
+                                    byProv.display_name
+                                },
+                            ),
+                        )
+                        existing = threads.getById(byProv.id)
+                    }
+                } else {
+                    existing = byProv
+                }
+            }
+        }
+        val hit = existing
+        if (hit != null) {
+            val unreadBump = if (direction == Direction.IN) hit.unread_count + 1 else hit.unread_count
+            val isGroup = hit.is_group || recipients.size > 1
+            val newKey = if (
+                preferAddressKeyOverProvider &&
+                recipients.size > 1 &&
+                hit.normalized_address_key != addressKey &&
+                threads.getByAddressKey(addressKey) == null
+            ) {
+                addressKey
+            } else {
+                hit.normalized_address_key
+            }
+            threads.update(
+                hit.copy(
+                    provider_thread_id = providerThreadId ?: hit.provider_thread_id,
+                    snippet = body.take(120),
+                    last_message_timestamp = maxOf(hit.last_message_timestamp, timestamp),
+                    last_inbound_timestamp = if (direction == Direction.IN) {
+                        maxOf(hit.last_inbound_timestamp, timestamp)
+                    } else {
+                        hit.last_inbound_timestamp
                     },
                     unread_count = unreadBump,
-                    is_group = existing.is_group || recipients.size > 1,
-                    participant_count = maxOf(existing.participant_count, recipients.size.coerceAtLeast(1)),
+                    is_group = isGroup,
+                    participant_count = maxOf(hit.participant_count, recipients.size.coerceAtLeast(1)),
+                    normalized_address_key = newKey,
+                    display_name = if (hit.custom_title.isNullOrBlank() && isGroup && displayName.isNotBlank()) {
+                        if (displayName.length >= hit.display_name.length) displayName else hit.display_name
+                    } else {
+                        hit.display_name
+                    },
                 ),
             )
             recipients.forEach { r ->
-                upsertParticipantPreservingContact(existing.id, r)
+                upsertParticipantPreservingContact(hit.id, r)
             }
-            return existing.id
+            return hit.id
         }
 
         val initialFolder = when {

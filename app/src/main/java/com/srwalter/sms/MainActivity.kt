@@ -69,7 +69,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ImportDepsHolder.deps = ImportDeps(
-            helper = SmsImportHelper(this, messageRepository, contactRepository, gates),
+            helper = SmsImportHelper(
+                this,
+                messageRepository,
+                contactRepository,
+                gates,
+                selfNumbers = { com.srwalter.sms.telephony.SelfPhoneNumbers.collect(this) },
+            ),
             db = db,
         )
         ReclassifyDepsHolder.deps = ReclassifyDeps(

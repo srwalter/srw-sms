@@ -153,6 +153,7 @@ data class HistoryImportRow(
  */
 data class HistoryMmsImportRow(
     val providerMmsId: Long,
+    /** Primary address for display / 1:1 fallback (sender or first peer). */
     val address: String,
     val senderAddress: String,
     val body: String,
@@ -164,6 +165,11 @@ data class HistoryMmsImportRow(
     val read: Boolean,
     val idempotencyKey: String,
     val attachments: List<com.srwalter.sms.model.AttachmentDraft> = emptyList(),
+    /**
+     * Remote participants for thread keying (group roster, self excluded when known).
+     * Empty → treat as 1:1 using [address].
+     */
+    val recipients: List<String> = emptyList(),
 )
 
 interface SpamRuleRepository {
