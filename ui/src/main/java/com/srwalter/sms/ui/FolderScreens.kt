@@ -692,24 +692,36 @@ fun MessageBubble(
                 fontWeight = FontWeight.SemiBold,
             )
         }
-        if (bodyShown) {
+        val displayAttachments = attachments.filterNot {
+            SmilPresentationBuilder.isSmilContentType(it.contentType) ||
+                it.contentType.equals("application/vnd.wap.mms-message", ignoreCase = true)
+        }
+        // Hide placeholder body when we have real media to show.
+        val placeholderBody = message.body in setOf("(attachment)", "(image)", "(media)", "(MMS)")
+        if (bodyShown && !(placeholderBody && (displayAttachments.isNotEmpty() || smilPresentation != null))) {
             Text(text = message.body, style = MaterialTheme.typography.bodyLarge)
         }
         if (smilPresentation != null) {
             SmilPresentationView(
                 presentation = smilPresentation,
-                messageBody = message.body,
+                messageBody = if (placeholderBody) "" else message.body,
                 onOpenAttachment = { att -> openAttachment(context, att) },
             )
         } else {
-            attachments
-                .filterNot { SmilPresentationBuilder.isSmilContentType(it.contentType) }
-                .forEach { att ->
-                    AttachmentRow(
-                        attachment = att,
-                        onOpen = { openAttachment(context, att) },
-                    )
-                }
+            displayAttachments.forEach { att ->
+                AttachmentRow(
+                    attachment = att,
+                    onOpen = { openAttachment(context, att) },
+                )
+            }
+        }
+        if (placeholderBody && displayAttachments.isEmpty() && smilPresentation == null) {
+            Text(
+                text = "MMS media unavailable (re-download if still on carrier)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("mms_media_unavailable"),
+            )
         }
         if (message.isSpam) {
             Text("spam", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)

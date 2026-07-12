@@ -84,9 +84,13 @@ class IngestDownloadedMmsUseCase(
             ?: cleanAddress(pending.fromAddress)
             ?: "unknown"
         val subject = parsed.subject?.takeIf { it.isNotBlank() } ?: pending.subject
-        val textBody = buildTextBody(parsed.parts.map { it.contentType to it.data })
-        // Keep application/smil on disk for layout rendering in the thread UI.
-        val attachmentDrafts = partFileWriter.writeParts(parsed.parts)
+        val usableParts = parsed.parts.filterNot { isJunkDisplayPart(it.contentType, it.data) }
+        val textBody = buildTextBody(usableParts.map { it.contentType to it.data })
+        // Keep real SMIL on disk for layout; drop junk tokens and raw PDU dumps from UX parts.
+        val partsToStore = usableParts.filterNot {
+            it.contentType.equals("application/vnd.wap.mms-message", ignoreCase = true)
+        }.ifEmpty { usableParts }
+        val attachmentDrafts = partFileWriter.writeParts(partsToStore)
         // Prefer non-smil non-raw for provider binary parts (SMIL optional for interop)
         val providerParts = attachmentDrafts.filterNot {
             it.contentType.equals("application/smil", ignoreCase = true) ||
@@ -120,7 +124,12 @@ class IngestDownloadedMmsUseCase(
                 when {
                     !subject.isNullOrBlank() -> subject
                     partsWithIds.any { it.contentType.startsWith("image/") } -> "(image)"
-                    partsWithIds.isNotEmpty() -> "(attachment)"
+                    partsWithIds.any {
+                        it.contentType.startsWith("video/") || it.contentType.startsWith("audio/")
+                    } -> "(media)"
+                    partsWithIds.any {
+                        !it.contentType.contains("smil", ignoreCase = true)
+                    } -> "(attachment)"
                     else -> "(MMS)"
                 }
             },
@@ -187,13 +196,38 @@ class IngestDownloadedMmsUseCase(
 
     private fun buildTextBody(parts: List<Pair<String, ByteArray>>): String {
         return parts
-            .filter { (ct, _) -> ct.startsWith("text/plain", ignoreCase = true) }
-            .mapNotNull { (_, data) ->
-                runCatching { data.toString(Charsets.UTF_8).trim() }.getOrNull()
-                    ?.takeIf { it.isNotBlank() }
+            .filter { (ct, _) ->
+                ct.startsWith("text/plain", ignoreCase = true) ||
+                    ct.startsWith("text/html", ignoreCase = true)
+            }
+            .mapNotNull { (ct, data) ->
+                val raw = runCatching { data.toString(Charsets.UTF_8).trim() }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                if (ct.startsWith("text/html", ignoreCase = true)) {
+                    raw.replace(Regex("(?is)<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+                        .takeIf { it.isNotBlank() }
+                } else {
+                    raw
+                }
             }
             .joinToString("\n")
             .trim()
+    }
+
+    /** Drop content-type crumbs mis-parsed as parts (old RetrieveConf bug). */
+    private fun isJunkDisplayPart(contentType: String, data: ByteArray): Boolean {
+        if (data.isEmpty()) return true
+        if (contentType.contains("smil", ignoreCase = true)) {
+            val s = runCatching { data.toString(Charsets.UTF_8) }.getOrDefault("")
+            if (!s.contains('<') || s.length < 20) return true
+            if (s.contains("application/smil") && !s.contains("<smil", ignoreCase = true)) return true
+        }
+        if (contentType.startsWith("text/") && data.size < 48) {
+            val s = runCatching { data.toString(Charsets.UTF_8).trim() }.getOrDefault("")
+            if (s.startsWith("application/", ignoreCase = true)) return true
+            if (s.startsWith("charset=", ignoreCase = true) && s.length < 40) return true
+        }
+        return false
     }
 
     private fun cleanAddress(raw: String?): String? {

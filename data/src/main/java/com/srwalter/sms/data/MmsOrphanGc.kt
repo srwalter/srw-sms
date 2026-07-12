@@ -11,6 +11,7 @@ import java.io.File
 object MmsOrphanGc {
     private const val TAG = "MmsOrphanGc"
     private const val MIN_AGE_MS = 60_000L // avoid racing in-flight writes
+    private const val RETRIEVECONF_KEEP_MS = 7L * 24 * 60 * 60 * 1000 // 7 days
 
     /**
      * @return number of top-level directories removed under files/mms/
@@ -24,6 +25,11 @@ object MmsOrphanGc {
         root.listFiles()?.forEach { child ->
             if (!child.isDirectory) return@forEach
             if (now - child.lastModified() < MIN_AGE_MS) return@forEach
+            // Keep raw RetrieveConf PDUs for re-parse / diagnostics (not Room-referenced).
+            val hasRetrieveConf = child.listFiles()?.any { it.name == "retrieveconf.bin" } == true
+            if (hasRetrieveConf && now - child.lastModified() < RETRIEVECONF_KEEP_MS) {
+                return@forEach
+            }
             val anyRef = child.walkTopDown()
                 .filter { it.isFile }
                 .any { it.absolutePath in referenced }

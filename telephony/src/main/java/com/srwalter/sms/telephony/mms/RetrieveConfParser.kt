@@ -6,10 +6,14 @@ import com.srwalter.sms.domain.ports.ParsedRetrieveConf
 import java.nio.charset.Charset
 
 /**
- * Best-effort RetrieveConf parser (PR14).
+ * RetrieveConf (m-retrieve-conf) parser.
  *
- * Uses WSP-ish binary header scanning plus media magic-byte recovery so common
- * carrier RetrieveConf PDUs yield text + image parts without a full AOSP PDU lib.
+ * Primary path: binary MMS headers until Content-Type, then WSP multipart
+ * (`application/vnd.wap.multipart.related|mixed`) entries:
+ * `nEntries × (headersLen, dataLen, headers, data)`.
+ *
+ * Fallback: JPEG/PNG/GIF magic scan + real SMIL/text recovery.
+ * Avoids the old bug of treating the ASCII "application/smil" token as part data.
  */
 class RetrieveConfParser : MmsPduParser {
 
@@ -17,26 +21,34 @@ class RetrieveConfParser : MmsPduParser {
         if (bytes.isEmpty()) {
             return ParsedRetrieveConf(null, null, null, emptyList())
         }
-        val latin1 = bytes.toString(Charset.forName("ISO-8859-1"))
-        val from = extractFrom(latin1, bytes)
-        val subject = extractSubject(latin1)
-        val tx = extractTransactionId(latin1, bytes)
+
+        val header = parseMmsHeaders(bytes)
+        val multipartParts = if (header.bodyStart in 1 until bytes.size) {
+            parseMultipartBody(bytes, header.bodyStart)
+        } else {
+            emptyList()
+        }
 
         val parts = LinkedHashMap<String, ParsedMmsPart>()
-        extractByContentTypeTokens(bytes, latin1).forEach { p ->
-            parts[partKey(p)] = p
+        multipartParts.forEach { p -> parts[partKey(p)] = p }
+
+        // Magic-byte recovery when multipart missed media (common OEM quirks)
+        if (parts.none { it.value.contentType.startsWith("image/") }) {
+            extractImageMagics(bytes).forEach { p -> parts.putIfAbsent(partKey(p), p) }
         }
-        extractImageMagics(bytes).forEach { p ->
-            parts.putIfAbsent(partKey(p), p)
+        if (parts.none { isRealSmil(it.value) }) {
+            extractSmilDocuments(bytes).forEach { p -> parts.putIfAbsent(partKey(p), p) }
         }
-        extractTextBlobs(bytes, latin1).forEach { p ->
-            parts.putIfAbsent(partKey(p), p)
+        if (parts.none { it.value.contentType.startsWith("text/plain") }) {
+            // only if we have no text yet
         }
 
-        val list = parts.values
-            .filterNot { it.contentType.equals("application/smil", ignoreCase = true) && it.data.size < 16 }
+        // Drop junk "smil" stubs that are just content-type header fragments
+        val cleaned = parts.values
+            .filterNot { isJunkPart(it) }
             .toList()
             .ifEmpty {
+                // Last resort: keep whole PDU so bytes are not lost
                 listOf(
                     ParsedMmsPart(
                         contentType = "application/vnd.wap.mms-message",
@@ -47,194 +59,362 @@ class RetrieveConfParser : MmsPduParser {
             }
 
         return ParsedRetrieveConf(
-            fromAddress = from,
-            subject = subject,
-            transactionId = tx,
-            parts = list,
+            fromAddress = header.from,
+            subject = header.subject,
+            transactionId = header.transactionId,
+            parts = cleaned,
         )
     }
 
-    private fun partKey(p: ParsedMmsPart): String =
-        "${p.contentType}|${p.data.size}|${p.data.firstOrNull() ?: 0}|${p.data.lastOrNull() ?: 0}"
+    // ── Header walk ─────────────────────────────────────────────────────────
 
-    private fun extractFrom(latin1: String, bytes: ByteArray): String? {
-        extractHeaderString(latin1, "From")?.let { raw ->
-            return normalizeAddress(raw)
-        }
-        // Binary From (0x89) often followed by value-length + address-present-token + string
-        val idx = indexOfByte(bytes, 0x89.toByte())
-        if (idx >= 0 && idx + 2 < bytes.size) {
-            val slice = bytes.copyOfRange(idx + 1, minOf(idx + 80, bytes.size))
-            val s = slice.toString(Charsets.ISO_8859_1)
-            val phone = PHONE_RE.find(s)?.value
-            if (phone != null) return normalizeAddress(phone)
-        }
-        return PHONE_RE.find(latin1)?.value?.let { normalizeAddress(it) }
-    }
+    private data class HeaderResult(
+        val from: String?,
+        val subject: String?,
+        val transactionId: String?,
+        val bodyStart: Int,
+    )
 
-    private fun extractSubject(latin1: String): String? {
-        extractHeaderString(latin1, "Subject")?.let { return cleanText(it) }
-        return null
-    }
+    private fun parseMmsHeaders(bytes: ByteArray): HeaderResult {
+        val start = findMessageTypeOffset(bytes).let { if (it >= 0) it else 0 }
+        var i = start
+        var from: String? = null
+        var subject: String? = null
+        var transactionId: String? = null
+        var bodyStart = -1
+        var guard = 0
 
-    private fun extractTransactionId(latin1: String, bytes: ByteArray): String? {
-        extractHeaderString(latin1, "X-Mms-Transaction-Id")?.let { return it.take(128) }
-        val idx = indexOfByte(bytes, 0x98.toByte())
-        if (idx >= 0 && idx + 2 < bytes.size) {
-            val s = bytes.copyOfRange(idx + 1, minOf(idx + 40, bytes.size))
-                .toString(Charsets.ISO_8859_1)
-                .takeWhile { it.code in 32..126 }
-            if (s.length >= 2) return s.trim().take(128)
-        }
-        return null
-    }
-
-    private fun extractByContentTypeTokens(bytes: ByteArray, latin1: String): List<ParsedMmsPart> {
-        val found = mutableListOf<ParsedMmsPart>()
-        val tokens = listOf(
-            "text/plain" to "text/plain",
-            "text/html" to "text/html",
-            "image/jpeg" to "image/jpeg",
-            "image/jpg" to "image/jpeg",
-            "image/png" to "image/png",
-            "image/gif" to "image/gif",
-            "image/webp" to "image/webp",
-            "video/3gpp" to "video/3gpp",
-            "video/mp4" to "video/mp4",
-            "audio/amr" to "audio/amr",
-            "audio/mpeg" to "audio/mpeg",
-            "application/smil" to "application/smil",
-        )
-        for ((token, mime) in tokens) {
-            var searchFrom = 0
-            while (true) {
-                val at = latin1.indexOf(token, searchFrom, ignoreCase = true)
-                if (at < 0) break
-                val dataStart = findDataStartAfterHeader(bytes, at + token.length)
-                val data = slicePartData(bytes, dataStart, mime)
-                if (data != null && data.isNotEmpty()) {
-                    found += ParsedMmsPart(
-                        contentType = mime,
-                        name = defaultName(mime, found.size),
-                        data = data,
-                    )
-                }
-                searchFrom = at + token.length
+        while (i < bytes.size && guard++ < 80) {
+            val field = bytes[i].toInt() and 0xFF
+            if (field < 0x80 && field != 0) {
+                i++
+                continue
             }
-        }
-        return found
-    }
-
-    private fun findDataStartAfterHeader(bytes: ByteArray, from: Int): Int {
-        var i = from.coerceIn(0, bytes.size)
-        // skip charset / name parameters and nulls / whitespace
-        while (i < bytes.size && (bytes[i] == 0.toByte() || bytes[i].toInt() and 0xFF < 0x20 || bytes[i] == ';'.code.toByte())) {
             i++
-            if (i - from > 64) break
-        }
-        // skip short ascii parameter tails
-        var j = i
-        while (j < bytes.size && j - i < 48) {
-            val c = bytes[j].toInt() and 0xFF
-            if (c == 0 || c >= 0x80) {
-                // binary length or data
-                if (c == 0) j++
-                break
+            when (field) {
+                FN_MESSAGE_TYPE -> if (i < bytes.size) i++
+                FN_MMS_VERSION -> if (i < bytes.size) i++
+                FN_TRANSACTION_ID -> {
+                    val (s, ni) = readTextString(bytes, i)
+                    transactionId = s
+                    i = ni
+                }
+                FN_FROM -> {
+                    val (s, ni) = readEncodedStringAddress(bytes, i)
+                    from = s
+                    i = ni
+                }
+                FN_SUBJECT -> {
+                    val (s, ni) = readEncodedString(bytes, i)
+                    subject = s
+                    i = ni
+                }
+                FN_DATE, FN_DELIVERY_TIME, FN_MESSAGE_SIZE -> {
+                    val (_, ni) = readLongInteger(bytes, i)
+                    i = ni
+                }
+                FN_TO, FN_CC, FN_BCC, FN_MESSAGE_ID, FN_RESPONSE_TEXT -> {
+                    val (_, ni) = readEncodedString(bytes, i)
+                    i = ni
+                }
+                FN_MESSAGE_CLASS, FN_PRIORITY, FN_DELIVERY_REPORT,
+                FN_READ_REPORT, FN_REPORT_ALLOWED, FN_SENDER_VISIBILITY,
+                FN_STATUS, FN_RESPONSE_STATUS, FN_RETRIEVE_STATUS,
+                -> {
+                    if (i < bytes.size) {
+                        val b = bytes[i].toInt() and 0xFF
+                        i = if (b > 127) i + 1 else readTextString(bytes, i).second
+                    }
+                }
+                FN_CONTENT_TYPE -> {
+                    // Content-Type value of the *message body*; body begins immediately after.
+                    i = skipContentTypeValue(bytes, i)
+                    bodyStart = i
+                    // done with headers
+                    return HeaderResult(from, subject, transactionId, bodyStart)
+                }
+                else -> {
+                    if (i >= bytes.size) break
+                    val b = bytes[i].toInt() and 0xFF
+                    i = when {
+                        b < 31 -> i + 1 + b
+                        b == 31 -> {
+                            val (len, after) = readUintvar(bytes, i + 1)
+                            after + len.toInt().coerceAtMost(bytes.size - after)
+                        }
+                        b > 127 -> i + 1
+                        else -> readTextString(bytes, i).second
+                    }
+                }
             }
-            // still header-ish
-            if (c == 0x0A || c == 0x0D) {
-                j++
-                break
-            }
-            j++
         }
-        return j.coerceAtMost(bytes.size)
+
+        // Fallback: scan for multipart entry count near middle of PDU
+        if (bodyStart < 0) {
+            bodyStart = guessBodyStart(bytes)
+        }
+        if (from == null) {
+            from = PHONE_RE.find(bytes.toString(Charset.forName("ISO-8859-1")))?.value
+        }
+        return HeaderResult(from, subject, transactionId, bodyStart)
     }
 
-    private fun slicePartData(bytes: ByteArray, start: Int, mime: String): ByteArray? {
-        if (start >= bytes.size) return null
-        return when {
-            mime.startsWith("image/jpeg") -> extractJpeg(bytes, start)
-            mime.startsWith("image/png") -> extractPng(bytes, start)
-            mime.startsWith("image/gif") -> extractGif(bytes, start)
-            mime.startsWith("text/") || mime == "application/smil" -> extractText(bytes, start)
-            else -> {
-                val end = minOf(start + MAX_PART_BYTES, bytes.size)
-                if (end - start < 4) null else bytes.copyOfRange(start, end)
+    private fun findMessageTypeOffset(bytes: ByteArray): Int {
+        for (i in 0 until minOf(bytes.size - 1, 64)) {
+            if ((bytes[i].toInt() and 0xFF) == FN_MESSAGE_TYPE) {
+                val v = bytes[i + 1].toInt() and 0xFF
+                // m-retrieve-conf=0x84, m-send-req=0x80, m-send-conf=0x81, …
+                if (v in 0x80..0x87) return i
             }
         }
+        return -1
     }
+
+    private fun guessBodyStart(bytes: ByteArray): Int {
+        // Look for Content-Type field (0x84) as a *header field*, not the message-type
+        // value byte 0x84 (m-retrieve-conf). Require a preceding high field tag pattern
+        // and that the value decodes as a known media type / multipart.
+        val mt = findMessageTypeOffset(bytes)
+        val from = if (mt >= 0) mt + 2 else 0
+        for (i in from until minOf(bytes.size - 2, 512)) {
+            if ((bytes[i].toInt() and 0xFF) != FN_CONTENT_TYPE) continue
+            // Avoid matching random 0x84 inside data: next byte should look like CT value
+            val next = bytes[i + 1].toInt() and 0xFF
+            val looksLikeCt = next > 127 || next < 32 || next in 32..126
+            if (!looksLikeCt) continue
+            // Prefer multipart well-knowns (0x22/0x23 → short-int 0xA2/0xA3)
+            if (next == 0xA2 || next == 0xA3 || next == 0xA4 || next < 32 || next in 32..126) {
+                return skipContentTypeValue(bytes, i + 1)
+            }
+        }
+        return -1
+    }
+
+    // ── Multipart body ──────────────────────────────────────────────────────
+
+    private fun parseMultipartBody(bytes: ByteArray, bodyStart: Int): List<ParsedMmsPart> {
+        if (bodyStart < 0 || bodyStart >= bytes.size) return emptyList()
+        // First byte(s) = nEntries (uintvar). Sanity: 1..64 parts.
+        val (nEntriesLong, afterCount) = readUintvar(bytes, bodyStart)
+        val nEntries = nEntriesLong.toInt()
+        if (nEntries !in 1..64) {
+            // Maybe bodyStart is wrong — try nearby offsets
+            for (delta in 0..8) {
+                val at = bodyStart + delta
+                if (at >= bytes.size) break
+                val (n2, a2) = readUintvar(bytes, at)
+                if (n2.toInt() in 1..32) {
+                    return parseMultipartEntries(bytes, a2, n2.toInt())
+                }
+            }
+            return emptyList()
+        }
+        return parseMultipartEntries(bytes, afterCount, nEntries)
+    }
+
+    private fun parseMultipartEntries(bytes: ByteArray, start: Int, nEntries: Int): List<ParsedMmsPart> {
+        val out = ArrayList<ParsedMmsPart>(nEntries)
+        var i = start
+        repeat(nEntries) { index ->
+            if (i >= bytes.size) return out
+            val (headersLenL, afterH) = readUintvar(bytes, i)
+            val headersLen = headersLenL.toInt()
+            if (headersLen < 0 || headersLen > bytes.size - afterH) return out
+            val (dataLenL, afterD) = readUintvar(bytes, afterH)
+            val dataLen = dataLenL.toInt()
+            if (dataLen < 0 || afterD + headersLen + dataLen > bytes.size) return out
+            val headersStart = afterD
+            val dataStart = headersStart + headersLen
+            val headers = bytes.copyOfRange(headersStart, dataStart)
+            val data = bytes.copyOfRange(dataStart, dataStart + dataLen)
+            i = dataStart + dataLen
+
+            val meta = parsePartHeaders(headers)
+            val mime = meta.contentType
+                ?: sniffMime(data)
+                ?: "application/octet-stream"
+            val name = meta.contentLocation
+                ?: meta.contentId
+                ?: defaultName(mime, index)
+            if (data.isEmpty() && !mime.startsWith("text/")) {
+                // skip empty non-text parts
+            } else {
+                out += ParsedMmsPart(
+                    contentType = mime,
+                    name = sanitizeName(name, mime, index),
+                    data = data,
+                )
+            }
+        }
+        return out
+    }
+
+    private data class PartMeta(
+        val contentType: String?,
+        val contentId: String?,
+        val contentLocation: String?,
+    )
+
+    /**
+     * Part headers: first value is Content-Type (no field name), then optional
+     * well-known headers (Content-ID 0xC0, Content-Location 0x8E, …).
+     */
+    private fun parsePartHeaders(headers: ByteArray): PartMeta {
+        if (headers.isEmpty()) return PartMeta(null, null, null)
+        var i = 0
+        val (ct, afterCt) = readContentTypeValue(headers, 0)
+        i = afterCt
+        var contentId: String? = null
+        var contentLocation: String? = null
+        var guard = 0
+        while (i < headers.size && guard++ < 16) {
+            val field = headers[i].toInt() and 0xFF
+            i++
+            when (field) {
+                0xC0, 0x40 -> { // Content-ID (well-known)
+                    val (s, ni) = readQuotedOrText(headers, i)
+                    contentId = s?.trim('<', '>', '"', ' ')
+                    i = ni
+                }
+                0x8E, 0x0E -> { // Content-Location
+                    val (s, ni) = readTextString(headers, i)
+                    contentLocation = s
+                    i = ni
+                }
+                0x8F, 0x2E -> { // Content-Disposition-ish / skip length value
+                    i = skipContentTypeValue(headers, i) // similar length encoding
+                }
+                else -> {
+                    if (i > headers.size) break
+                    val b = if (i - 1 < headers.size) field else 0
+                    // best-effort: if looks like short-integer value already consumed field only
+                    if (b in 1..30 && i + b <= headers.size) {
+                        i += b
+                    } else if (b == 31 && i < headers.size) {
+                        val (len, after) = readUintvar(headers, i)
+                        i = after + len.toInt().coerceAtMost(headers.size - after)
+                    } else if (b in 32..127) {
+                        // started a text string without consuming first char properly
+                        i = readTextString(headers, i - 1).second
+                    }
+                    // else short-int value already advanced past field
+                }
+            }
+        }
+        return PartMeta(ct, contentId, contentLocation)
+    }
+
+    private fun readContentTypeValue(bytes: ByteArray, start: Int): Pair<String?, Int> {
+        if (start >= bytes.size) return null to start
+        val first = bytes[start].toInt() and 0xFF
+        // Constrained-media short-integer: 0x80 | wellKnown
+        if (first > 127) {
+            return wellKnownMime(first and 0x7F) to (start + 1)
+        }
+        // Content-general-form: Value-length + media + params
+        if (first < 32) {
+            val (len, after) = if (first == 31) {
+                readUintvar(bytes, start + 1)
+            } else {
+                first.toLong() to (start + 1)
+            }
+            val end = (after + len.toInt()).coerceAtMost(bytes.size)
+            if (after >= end) return null to end
+            val media = bytes[after].toInt() and 0xFF
+            val mime = if (media > 127) {
+                wellKnownMime(media and 0x7F)
+            } else {
+                readTextString(bytes, after).first
+            }
+            return mime to end
+        }
+        // Extension-media = Text-string
+        return readTextString(bytes, start)
+    }
+
+    private fun skipContentTypeValue(bytes: ByteArray, start: Int): Int =
+        readContentTypeValue(bytes, start).second
+
+    private fun wellKnownMime(code: Int): String? = when (code) {
+        0x00 -> "*/*"
+        0x03 -> "text/plain"
+        0x04 -> "text/html"
+        0x1D -> "image/gif"
+        0x1E -> "image/jpeg"
+        0x1F -> "image/tiff"
+        0x20 -> "image/png"
+        0x21 -> "image/vnd.wap.wbmp"
+        0x22 -> "application/vnd.wap.multipart.mixed"
+        0x23 -> "application/vnd.wap.multipart.related"
+        0x24 -> "application/vnd.wap.multipart.alternative"
+        0x29 -> "application/smil"
+        0x2A -> "image/svg+xml"
+        else -> null
+    }
+
+    // ── Fallbacks ───────────────────────────────────────────────────────────
 
     private fun extractImageMagics(bytes: ByteArray): List<ParsedMmsPart> {
         val out = mutableListOf<ParsedMmsPart>()
         var i = 0
-        while (i < bytes.size - 4) {
-            val jpeg = if (bytes[i] == 0xFF.toByte() && bytes[i + 1] == 0xD8.toByte()) {
-                extractJpeg(bytes, i)
-            } else {
-                null
+        while (i <= bytes.size - 4) {
+            if (bytes[i] == 0xFF.toByte() && bytes[i + 1] == 0xD8.toByte()) {
+                val jpeg = extractJpeg(bytes, i)
+                if (jpeg != null) {
+                    out += ParsedMmsPart("image/jpeg", defaultName("image/jpeg", out.size), jpeg)
+                    i += jpeg.size
+                    continue
+                }
             }
-            if (jpeg != null) {
-                out += ParsedMmsPart("image/jpeg", defaultName("image/jpeg", out.size), jpeg)
-                i += jpeg.size
-                continue
-            }
-            val png = if (
-                bytes[i] == 0x89.toByte() &&
+            if (bytes[i] == 0x89.toByte() &&
                 bytes[i + 1] == 0x50.toByte() &&
                 bytes[i + 2] == 0x4E.toByte() &&
                 bytes[i + 3] == 0x47.toByte()
             ) {
-                extractPng(bytes, i)
-            } else {
-                null
+                val png = extractPng(bytes, i)
+                if (png != null) {
+                    out += ParsedMmsPart("image/png", defaultName("image/png", out.size), png)
+                    i += png.size
+                    continue
+                }
             }
-            if (png != null) {
-                out += ParsedMmsPart("image/png", defaultName("image/png", out.size), png)
-                i += png.size
-                continue
-            }
-            val gif = if (
-                bytes[i] == 'G'.code.toByte() &&
+            if (bytes[i] == 'G'.code.toByte() &&
                 bytes[i + 1] == 'I'.code.toByte() &&
                 bytes[i + 2] == 'F'.code.toByte()
             ) {
-                extractGif(bytes, i)
-            } else {
-                null
-            }
-            if (gif != null) {
-                out += ParsedMmsPart("image/gif", defaultName("image/gif", out.size), gif)
-                i += gif.size
-                continue
+                val gif = extractGif(bytes, i)
+                if (gif != null) {
+                    out += ParsedMmsPart("image/gif", defaultName("image/gif", out.size), gif)
+                    i += gif.size
+                    continue
+                }
             }
             i++
         }
         return out
     }
 
-    private fun extractTextBlobs(bytes: ByteArray, latin1: String): List<ParsedMmsPart> {
-        // Prefer explicit text/plain already found; add a readable body if none.
-        val readable = latin1.filter { it.code in 32..126 || it == '\n' || it == '\r' || it == '\t' }
-        // skip if mostly binary
-        if (readable.length < 8) return emptyList()
-        // Avoid re-adding huge binary-as-text
-        return emptyList()
+    private fun extractSmilDocuments(bytes: ByteArray): List<ParsedMmsPart> {
+        val latin1 = bytes.toString(Charset.forName("ISO-8859-1"))
+        val out = mutableListOf<ParsedMmsPart>()
+        // Prefer well-formed <smil>...</smil>
+        val re = Regex("""(?is)<smil\b[^>]*>.*?</smil>""")
+        for (m in re.findAll(latin1)) {
+            val xml = m.value
+            if (xml.length < 20) continue
+            out += ParsedMmsPart(
+                contentType = "application/smil",
+                name = defaultName("application/smil", out.size),
+                data = xml.toByteArray(Charsets.UTF_8),
+            )
+        }
+        return out
     }
 
     private fun extractJpeg(bytes: ByteArray, start: Int): ByteArray? {
-        if (start + 4 >= bytes.size) return null
-        if (bytes[start] != 0xFF.toByte() || bytes[start + 1] != 0xD8.toByte()) {
-            // search forward a little
-            var s = start
-            while (s < minOf(start + 32, bytes.size - 2)) {
-                if (bytes[s] == 0xFF.toByte() && bytes[s + 1] == 0xD8.toByte()) {
-                    return extractJpeg(bytes, s)
-                }
-                s++
-            }
-            return null
-        }
+        // Need at least SOI (2) + EOI (2) = 4 bytes
+        if (start + 4 > bytes.size) return null
+        if (bytes[start] != 0xFF.toByte() || bytes[start + 1] != 0xD8.toByte()) return null
         var i = start + 2
         while (i < bytes.size - 1) {
             if (bytes[i] == 0xFF.toByte() && bytes[i + 1] == 0xD9.toByte()) {
@@ -244,39 +424,27 @@ class RetrieveConfParser : MmsPduParser {
             }
             i++
         }
-        // truncated: take up to max
         val end = minOf(start + MAX_PART_BYTES, bytes.size)
         return if (end - start > 64) bytes.copyOfRange(start, end) else null
     }
 
     private fun extractPng(bytes: ByteArray, start: Int): ByteArray? {
-        // Look for IEND chunk
         val sig = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
         if (start + sig.size > bytes.size) return null
         for (k in sig.indices) {
-            if (bytes[start + k] != sig[k]) {
-                // maybe offset
-                var s = start
-                while (s < minOf(start + 16, bytes.size - 8)) {
-                    if (bytes[s] == sig[0]) return extractPng(bytes, s)
-                    s++
-                }
-                return null
-            }
+            if (bytes[start + k] != sig[k]) return null
         }
         val iend = findPattern(bytes, start + 8, byteArrayOf(0x49, 0x45, 0x4E, 0x44))
         if (iend < 0) {
             val end = minOf(start + MAX_PART_BYTES, bytes.size)
             return if (end - start > 32) bytes.copyOfRange(start, end) else null
         }
-        val end = minOf(iend + 8, bytes.size) // IEND + CRC
-        return bytes.copyOfRange(start, end)
+        return bytes.copyOfRange(start, minOf(iend + 8, bytes.size))
     }
 
     private fun extractGif(bytes: ByteArray, start: Int): ByteArray? {
         if (start + 6 >= bytes.size) return null
         val end = minOf(start + MAX_PART_BYTES, bytes.size)
-        // GIF ends with 0x3B trailer ideally
         var trailer = -1
         for (i in end - 1 downTo start + 10) {
             if (bytes[i] == 0x3B.toByte()) {
@@ -288,43 +456,148 @@ class RetrieveConfParser : MmsPduParser {
         return if (cut - start > 16) bytes.copyOfRange(start, cut) else null
     }
 
-    private fun extractText(bytes: ByteArray, start: Int): ByteArray? {
+    // ── Primitives ──────────────────────────────────────────────────────────
+
+    private fun readTextString(bytes: ByteArray, start: Int): Pair<String?, Int> {
+        if (start >= bytes.size) return null to start
         var i = start
-        // skip NULs
-        while (i < bytes.size && bytes[i] == 0.toByte()) i++
+        if ((bytes[i].toInt() and 0xFF) == 0x22) i++ // Quote
         val begin = i
-        while (i < bytes.size && i - begin < MAX_TEXT_BYTES) {
-            val c = bytes[i].toInt() and 0xFF
-            if (c == 0) break
-            // stop at next obvious binary header-ish high control run
-            if (c < 0x09 && c != 0x0A && c != 0x0D) break
-            i++
+        while (i < bytes.size && bytes[i] != 0.toByte()) i++
+        if (i >= bytes.size) {
+            val end = (begin + 256).coerceAtMost(bytes.size)
+            val s = bytes.copyOfRange(begin, end).toString(Charsets.ISO_8859_1)
+                .takeWhile { it.code in 32..126 }
+            return s.takeIf { it.isNotEmpty() } to end
         }
-        if (i <= begin) return null
-        val slice = bytes.copyOfRange(begin, i)
-        val text = slice.toString(Charsets.UTF_8).trim()
-        if (text.length < 1) return null
-        // discard pure content-type leftovers
-        if (text.startsWith("charset=", ignoreCase = true) && text.length < 40) return null
-        return text.toByteArray(Charsets.UTF_8)
+        val s = bytes.copyOfRange(begin, i).toString(Charsets.ISO_8859_1)
+        return s to (i + 1)
     }
 
-    private fun extractHeaderString(text: String, header: String): String? {
-        val re = Regex("""$header\s*[:=]\s*([^\r\n\x00]+)""", RegexOption.IGNORE_CASE)
-        return re.find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    private fun readQuotedOrText(bytes: ByteArray, start: Int): Pair<String?, Int> {
+        if (start >= bytes.size) return null to start
+        return if ((bytes[start].toInt() and 0xFF) == 0x22) {
+            readTextString(bytes, start)
+        } else {
+            readTextString(bytes, start)
+        }
     }
 
-    private fun normalizeAddress(raw: String): String {
+    private fun readEncodedString(bytes: ByteArray, start: Int): Pair<String?, Int> {
+        if (start >= bytes.size) return null to start
+        val first = bytes[start].toInt() and 0xFF
+        if (first < 32) {
+            val (len, afterLen) = if (first == 31) {
+                readUintvar(bytes, start + 1)
+            } else {
+                first.toLong() to (start + 1)
+            }
+            val end = (afterLen + len.toInt()).coerceAtMost(bytes.size)
+            var p = afterLen
+            if (p < end && (bytes[p].toInt() and 0xFF) > 127) p++ // charset
+            val s = bytes.copyOfRange(p, end).toString(Charsets.UTF_8).trim { it <= ' ' || it == '\u0000' }
+            return s.takeIf { it.isNotEmpty() } to end
+        }
+        return readTextString(bytes, start)
+    }
+
+    private fun readEncodedStringAddress(bytes: ByteArray, start: Int): Pair<String?, Int> {
+        if (start >= bytes.size) return null to start
+        val first = bytes[start].toInt() and 0xFF
+        if (first < 32) {
+            val (len, afterLen) = if (first == 31) {
+                readUintvar(bytes, start + 1)
+            } else {
+                first.toLong() to (start + 1)
+            }
+            val end = (afterLen + len.toInt()).coerceAtMost(bytes.size)
+            var p = afterLen
+            if (p < end && (bytes[p].toInt() and 0xFF) == 128) p++ // address-present-token
+            val (s, _) = readEncodedString(bytes, p)
+            return normalizeAddress(s) to end
+        }
+        val (s, ni) = readTextString(bytes, start)
+        return normalizeAddress(s) to ni
+    }
+
+    private fun readLongInteger(bytes: ByteArray, start: Int): Pair<Long?, Int> {
+        if (start >= bytes.size) return null to start
+        val shortLen = bytes[start].toInt() and 0xFF
+        if (shortLen == 0 || shortLen > 8 || start + 1 + shortLen > bytes.size) {
+            return null to (start + 1)
+        }
+        var v = 0L
+        for (k in 1..shortLen) {
+            v = (v shl 8) or (bytes[start + k].toInt() and 0xFF).toLong()
+        }
+        return v to (start + 1 + shortLen)
+    }
+
+    private fun readUintvar(bytes: ByteArray, start: Int): Pair<Long, Int> {
+        var result = 0L
+        var i = start
+        while (i < bytes.size) {
+            val b = bytes[i].toInt() and 0xFF
+            i++
+            result = (result shl 7) or (b and 0x7F).toLong()
+            if (b and 0x80 == 0) break
+            if (i - start > 5) break
+        }
+        return result to i
+    }
+
+    private fun normalizeAddress(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
         var s = raw.trim()
-        // strip /TYPE=PLMN style
         val slash = s.indexOf('/')
         if (slash > 0) s = s.substring(0, slash)
         s = s.removePrefix("\u0000").trim()
-        return s.take(32)
+        return s.takeIf { it.isNotBlank() }?.take(32)
     }
 
-    private fun cleanText(raw: String): String =
-        raw.replace("\u0000", "").trim().take(200)
+    private fun sniffMime(data: ByteArray): String? {
+        if (data.size >= 3 && data[0] == 0xFF.toByte() && data[1] == 0xD8.toByte()) return "image/jpeg"
+        if (data.size >= 4 && data[0] == 0x89.toByte() && data[1] == 0x50.toByte()) return "image/png"
+        if (data.size >= 3 && data[0] == 'G'.code.toByte() && data[1] == 'I'.code.toByte()) return "image/gif"
+        val head = data.take(64).toByteArray().toString(Charsets.ISO_8859_1)
+        if (head.contains("<smil", ignoreCase = true)) return "application/smil"
+        if (data.all { b ->
+                val c = b.toInt() and 0xFF
+                c == 0x09 || c == 0x0A || c == 0x0D || c in 32..126
+            } && data.isNotEmpty()
+        ) {
+            return "text/plain"
+        }
+        return null
+    }
+
+    private fun isRealSmil(p: ParsedMmsPart): Boolean {
+        if (!p.contentType.contains("smil", ignoreCase = true)) return false
+        val s = p.data.toString(Charsets.UTF_8)
+        return s.contains("<smil", ignoreCase = true) || s.contains("<par", ignoreCase = true)
+    }
+
+    private fun isJunkPart(p: ParsedMmsPart): Boolean {
+        if (p.data.isEmpty()) return true
+        // Fake SMIL that is just "application/smil" content-type crumbs
+        if (p.contentType.contains("smil", ignoreCase = true)) {
+            val s = p.data.toString(Charsets.UTF_8)
+            if (!s.contains('<')) return true
+            if (s.length < 20) return true
+            if (s.contains("application/smil") && !s.contains("<smil", ignoreCase = true)) return true
+        }
+        // Content-type token mis-captured as text
+        if (p.contentType.startsWith("text/") && p.data.size < 40) {
+            val s = p.data.toString(Charsets.UTF_8).trim()
+            if (s.startsWith("charset=", ignoreCase = true)) return true
+            if (s.equals("application/smil", ignoreCase = true)) return true
+            if (s.startsWith("application/", ignoreCase = true) && !s.contains(' ')) return true
+        }
+        return false
+    }
+
+    private fun partKey(p: ParsedMmsPart): String =
+        "${p.contentType}|${p.data.size}|${p.data.firstOrNull() ?: 0}|${p.data.lastOrNull() ?: 0}"
 
     private fun defaultName(mime: String, index: Int): String {
         val ext = when {
@@ -332,20 +605,16 @@ class RetrieveConfParser : MmsPduParser {
             mime.contains("png") -> "png"
             mime.contains("gif") -> "gif"
             mime.contains("webp") -> "webp"
-            mime.contains("3gpp") -> "3gp"
-            mime.contains("mp4") -> "mp4"
-            mime.contains("amr") -> "amr"
-            mime.contains("mpeg") -> "mp3"
             mime.contains("smil") -> "smil"
             mime.startsWith("text/") -> "txt"
             else -> "bin"
         }
-        return "part${index}_$ext.$ext".replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return "part$index.$ext"
     }
 
-    private fun indexOfByte(bytes: ByteArray, b: Byte): Int {
-        for (i in bytes.indices) if (bytes[i] == b) return i
-        return -1
+    private fun sanitizeName(name: String, mime: String, index: Int): String {
+        val cleaned = name.replace(Regex("[^A-Za-z0-9._@-]"), "_").take(80)
+        return cleaned.ifBlank { defaultName(mime, index) }
     }
 
     private fun findPattern(bytes: ByteArray, from: Int, pattern: ByteArray): Int {
@@ -361,6 +630,30 @@ class RetrieveConfParser : MmsPduParser {
     companion object {
         private val PHONE_RE = Regex("""\+?[0-9]{7,15}""")
         private const val MAX_PART_BYTES = 2 * 1024 * 1024
-        private const val MAX_TEXT_BYTES = 32 * 1024
+
+        private const val FN_BCC = 0x81
+        private const val FN_CC = 0x82
+        private const val FN_CONTENT_LOCATION = 0x83
+        private const val FN_CONTENT_TYPE = 0x84
+        private const val FN_DATE = 0x85
+        private const val FN_DELIVERY_REPORT = 0x86
+        private const val FN_DELIVERY_TIME = 0x87
+        private const val FN_FROM = 0x89
+        private const val FN_MESSAGE_CLASS = 0x8A
+        private const val FN_MESSAGE_ID = 0x8B
+        private const val FN_MESSAGE_TYPE = 0x8C
+        private const val FN_MMS_VERSION = 0x8D
+        private const val FN_MESSAGE_SIZE = 0x8E
+        private const val FN_PRIORITY = 0x8F
+        private const val FN_READ_REPORT = 0x90
+        private const val FN_REPORT_ALLOWED = 0x91
+        private const val FN_RESPONSE_STATUS = 0x92
+        private const val FN_RESPONSE_TEXT = 0x93
+        private const val FN_SENDER_VISIBILITY = 0x94
+        private const val FN_STATUS = 0x95
+        private const val FN_SUBJECT = 0x96
+        private const val FN_TO = 0x97
+        private const val FN_TRANSACTION_ID = 0x98
+        private const val FN_RETRIEVE_STATUS = 0x99
     }
 }
