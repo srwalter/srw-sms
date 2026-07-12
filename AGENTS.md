@@ -30,7 +30,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.srwalter.sms/.MainActivity
 ```
 
-Room currently uses `fallbackToDestructiveMigration()` — schema bumps wipe local app data on upgrade.
+Room: **v6→v7 is non-destructive** (`Migrations.MIGRATION_6_7` adds reaction columns).  
+Versions 1–5 still use `fallbackToDestructiveMigrationFrom(1..5)`. Prefer additive migrations for future bumps.
 
 ## Key product rules (from PLAN + shipping work)
 

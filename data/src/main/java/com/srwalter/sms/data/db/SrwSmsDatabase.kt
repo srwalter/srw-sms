@@ -42,7 +42,9 @@ abstract class SrwSmsDatabase : RoomDatabase() {
 
         fun build(context: Context): SrwSmsDatabase =
             Room.databaseBuilder(context, SrwSmsDatabase::class.java, NAME)
-                .fallbackToDestructiveMigration()
+                .addMigrations(Migrations.MIGRATION_6_7)
+                // Pre-v6 installs still wipe; v6→v7 is additive and preserves data.
+                .fallbackToDestructiveMigrationFrom(1, 2, 3, 4, 5)
                 .build()
     }
 }
