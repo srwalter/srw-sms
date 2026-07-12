@@ -20,7 +20,7 @@ import androidx.room.RoomDatabase
         MmsPendingEntity::class,
         AppMetaEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class SrwSmsDatabase : RoomDatabase() {
@@ -42,8 +42,11 @@ abstract class SrwSmsDatabase : RoomDatabase() {
 
         fun build(context: Context): SrwSmsDatabase =
             Room.databaseBuilder(context, SrwSmsDatabase::class.java, NAME)
-                .addMigrations(Migrations.MIGRATION_6_7)
-                // Pre-v6 installs still wipe; v6→v7 is additive and preserves data.
+                .addMigrations(
+                    Migrations.MIGRATION_6_7,
+                    Migrations.MIGRATION_7_8,
+                )
+                // Pre-v6 installs still wipe; v6+ is additive and preserves data.
                 .fallbackToDestructiveMigrationFrom(1, 2, 3, 4, 5)
                 .build()
     }

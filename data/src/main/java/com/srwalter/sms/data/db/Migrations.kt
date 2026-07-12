@@ -29,6 +29,42 @@ object Migrations {
         }
     }
 
+    /**
+     * v7 → v8: re-run reaction backfill with improved [ReactionParser]
+     * (ZWSP/hair-space RCS wrappers + group MMS emoji-to forms).
+     * No schema change.
+     */
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            backfillReactions(db)
+            // Refresh thread snippets when the latest row is a reaction.
+            db.query(
+                """
+                SELECT t.id, m.reaction_emoji, m.body
+                FROM threads t
+                JOIN messages m ON m.id = (
+                    SELECT m2.id FROM messages m2
+                    WHERE m2.thread_id = t.id
+                    ORDER BY m2.timestamp DESC, m2.id DESC
+                    LIMIT 1
+                )
+                WHERE m.reaction_emoji IS NOT NULL
+                """.trimIndent(),
+            ).use { c ->
+                val idIdx = c.getColumnIndex("id")
+                val emojiIdx = c.getColumnIndex("reaction_emoji")
+                while (c.moveToNext()) {
+                    val threadId = c.getLong(idIdx)
+                    val emoji = c.getString(emojiIdx) ?: continue
+                    db.execSQL(
+                        "UPDATE threads SET snippet = ? WHERE id = ?",
+                        arrayOf("Reacted $emoji", threadId),
+                    )
+                }
+            }
+        }
+    }
+
     private data class MsgRow(
         val id: Long,
         val threadId: Long,
@@ -90,17 +126,16 @@ object Migrations {
     }
 
     private fun matchTarget(candidates: List<MsgRow>, targetBody: String): Long? {
-        val needle = targetBody.trim()
+        val needle = ReactionParser.normalizeText(targetBody)
         if (needle.isEmpty()) return null
-        candidates.firstOrNull { it.body.trim() == needle }?.id?.let { return it }
+        fun bodyOf(row: MsgRow) = ReactionParser.normalizeText(row.body)
+        candidates.firstOrNull { bodyOf(it) == needle }?.id?.let { return it }
         candidates.firstOrNull {
-            val b = it.body.trim()
+            val b = bodyOf(it)
             b.contains(needle) || (needle.contains(b) && b.length >= 3)
         }?.id?.let { return it }
-        val compact = needle.replace(Regex("\\s+"), " ")
         return candidates.firstOrNull {
-            it.body.trim().replace(Regex("\\s+"), " ")
-                .equals(compact, ignoreCase = true)
+            bodyOf(it).equals(needle, ignoreCase = true)
         }?.id
     }
 }

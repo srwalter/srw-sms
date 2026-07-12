@@ -33,6 +33,33 @@ class ReactionParserTest {
         val p = ReactionParser.parse("🔥 to \"nice\"")!!
         assertEquals("🔥", p.emoji)
         assertEquals("nice", p.targetBody)
+
+        val heart = ReactionParser.parse("❤️ to \"ok\"")!!
+        assertEquals("❤️", heart.emoji)
+        assertEquals("ok", heart.targetBody)
+    }
+
+    @Test
+    fun parsesCarrierWrappedEmojiToWithZwspAndHairSpace() {
+        // Real group MMS fallback (N312F): ZWSP around heart, hair spaces inside quotes
+        val body =
+            "\u200B❤️\u200B to “\u200AComing up on 500 miles self drive for the day\u200A”"
+        val p = ReactionParser.parse(body)!!
+        assertEquals("❤️", p.emoji)
+        assertEquals("Coming up on 500 miles self drive for the day", p.targetBody)
+    }
+
+    @Test
+    fun parsesThumbsUpWithLeadingHairSpace() {
+        val body = "\u200A\u200B👍\u200B to “\u200AThanks!\u200A”\u200A"
+        val p = ReactionParser.parse(body)!!
+        assertEquals("👍", p.emoji)
+        assertEquals("Thanks!", p.targetBody)
+    }
+
+    @Test
+    fun rejectsEditedToAsReaction() {
+        assertNull(ReactionParser.parse("Edited to “So I have put 700 miles on the Tesla”"))
     }
 
     @Test

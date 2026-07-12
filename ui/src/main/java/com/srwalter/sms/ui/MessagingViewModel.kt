@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -143,7 +144,21 @@ class MessagingViewModel @Inject constructor(
     private val _spamTestResult = MutableStateFlow<String?>(null)
     val spamTestResult: StateFlow<String?> = _spamTestResult.asStateFlow()
 
+    /**
+     * False until the first Room emission for the default folder query completes.
+     * UI shows a splash instead of a false empty state during the cold-start gap.
+     */
+    private val _threadsReady = MutableStateFlow(false)
+    val threadsReady: StateFlow<Boolean> = _threadsReady.asStateFlow()
+
     init {
+        viewModelScope.launch {
+            runCatching {
+                // Default tab is Contacts — wait for first DB emission (list may be empty).
+                messageRepository.observeThreads(Folder.CONTACTS).first()
+            }
+            _threadsReady.value = true
+        }
         viewModelScope.launch {
             val done = historyImportGateway.get().isImportPromptDone()
             if (!done) {
