@@ -183,7 +183,7 @@ fun FolderShell(
     onNotificationSettings: () -> Unit = {},
     onMms: () -> Unit = {},
 ) {
-    var folder by remember { mutableStateOf(Folder.INBOX) }
+    var folder by remember { mutableStateOf(Folder.CONTACTS) }
     var menuExpanded by remember { mutableStateOf(false) }
     var unreadOnly by remember { mutableStateOf(false) }
     var threadMenu by remember { mutableStateOf<ThreadSummary?>(null) }
