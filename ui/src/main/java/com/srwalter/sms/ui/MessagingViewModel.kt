@@ -452,6 +452,30 @@ class MessagingViewModel @Inject constructor(
         }
     }
 
+    /** Send a reaction emoji on a specific message as an outbound SMS. */
+    fun sendReaction(
+        threadId: Long,
+        targetMessageId: Long,
+        emoji: String,
+    ) {
+        viewModelScope.launch {
+            val msg = messageRepository.reactToMessage(targetMessageId, emoji)
+                ?: run {
+                    _sendFeedback.value = "Could not react to this message"
+                    return@launch
+                }
+            // msg.senderAddress is the original sender's address — our reply target
+            val address = msg.senderAddress
+            smsSendGateway.get().insertSentProvider(address, msg.body, msg.timestamp, -1)
+            val result = smsSendGateway.get().sendText(address, msg.body, -1, msg.id)
+            if (result.isSuccess) {
+                messageRepository.updateMessageStatus(msg.id, MessageStatus.SENT)
+            } else {
+                messageRepository.updateMessageStatus(msg.id, MessageStatus.FAILED)
+            }
+        }
+    }
+
     fun notSpam(threadId: Long) {
         viewModelScope.launch {
             val t = messageRepository.getThread(threadId) ?: return@launch

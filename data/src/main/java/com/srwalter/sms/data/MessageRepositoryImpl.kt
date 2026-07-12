@@ -1147,6 +1147,46 @@ class MessageRepositoryImpl(
         }
     }
 
+    override suspend fun reactToMessage(
+        targetMessageId: Long,
+        emoji: String,
+    ): Message? {
+        val target = messages.getById(targetMessageId)
+            ?: return null
+        // Don't allow reacting to another reaction row
+        if (target.reaction_emoji != null) return null
+        val threadId = target.thread_id
+        val body = "$emoji to \"${ReactionParser.normalizeText(target.body)}\""
+        val key = com.srwalter.sms.domain.Idempotency.smsKey(
+            subscriptionId = -1,
+            originatingAddress = target.sender_address,
+            serviceCenter = null,
+            timestampMillis = System.currentTimeMillis(),
+            body = body,
+            pduBlobSha256OrEmpty = "",
+            format = "reaction",
+        )
+        val entity = MessageEntity(
+            thread_id = threadId,
+            idempotency_key = key,
+            type = "SMS",
+            direction = Direction.OUT.name,
+            sender_address = target.sender_address,
+            body = body,
+            timestamp = System.currentTimeMillis(),
+            subscription_id = -1,
+            status = MessageStatus.SENDING.name,
+            read = true,
+            is_spam = false,
+            needs_provider_sync = true,
+            reaction_emoji = emoji,
+            reaction_to_message_id = targetMessageId,
+        )
+        val id = messages.insert(entity)
+        recomputeThreadFolder(threadId)
+        return messages.getById(id)?.toModel()
+    }
+
     override suspend fun refreshContactLinks(
         resolve: suspend (address: String) -> com.srwalter.sms.domain.ports.ResolvedContact?,
     ): Int {

@@ -138,6 +138,17 @@ interface MessageRepository {
      * @return number of messages marked as reactions
      */
     suspend fun backfillReactionsFromBodies(): Int
+
+    /**
+     * Create a local outbound reaction row for [targetMessageId] with the given [emoji].
+     * The returned [Message] is stored in Room before the actual SMS send completes;
+     * its status is updated by the caller after the telephony send result arrives.
+     * Returns null if the target message does not exist or is itself a reaction.
+     */
+    suspend fun reactToMessage(
+        targetMessageId: Long,
+        emoji: String,
+    ): Message?
 }
 
 /**

@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -814,6 +815,9 @@ fun ThreadDetailScreen(
                     onToggleReactionDetail = {
                         expandedReactionMessageId = if (expandedReactionMessageId == m.id) null else m.id
                     },
+                    onReact = { messageId, emoji ->
+                        viewModel.sendReaction(threadId, messageId, emoji)
+                    },
                 )
             }
         }
@@ -904,6 +908,7 @@ fun ReplyBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MessageBubble(
     message: Message,
@@ -911,6 +916,7 @@ fun MessageBubble(
     reactions: List<Message> = emptyList(),
     reactionDetailOpen: Boolean = false,
     onToggleReactionDetail: () -> Unit = {},
+    onReact: ((Long, String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val smilPresentation = remember(attachments) {
@@ -920,9 +926,18 @@ fun MessageBubble(
     }
     // Body text already shown when SMIL text parts duplicate it — skip identical slide text.
     val bodyShown = message.body.isNotBlank()
+    var showReactionPicker by remember(message.id) { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .combinedClickable(
+                onClick = {},
+                onLongClick = {
+                    if (onReact != null && !message.isReaction) {
+                        showReactionPicker = true
+                    }
+                },
+            )
             .padding(12.dp)
             .testTag("message_${message.id}"),
     ) {
@@ -1064,6 +1079,16 @@ fun MessageBubble(
         if (message.isSpam) {
             Text("spam", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
         }
+        // Reaction emoji picker — shown on long-press
+        if (showReactionPicker && onReact != null) {
+            ReactionEmojiPicker(
+                onSelect = { emoji ->
+                    onReact(message.id, emoji)
+                    showReactionPicker = false
+                },
+                onDismiss = { showReactionPicker = false },
+            )
+        }
     }
 }
 
@@ -1102,6 +1127,43 @@ private fun openAttachment(context: android.content.Context, att: Attachment) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, att.fileName))
+    }
+}
+
+/** Quick emoji picker row shown after long-pressing a message bubble. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ReactionEmojiPicker(
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val emojis = listOf("👍", "❤️", "😂", "😮", "😢", "🚀")
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 4.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+            .testTag("reaction_picker"),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(vertical = 8.dp),
+        ) {
+            emojis.forEach { emoji ->
+                Text(
+                    text = emoji,
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier
+                        .clickable(onClick = { onSelect(emoji) })
+                        .padding(8.dp)
+                        .size(40.dp)
+                        .testTag("react_emoji_$emoji"),
+                )
+            }
+        }
     }
 }
 

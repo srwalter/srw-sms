@@ -234,4 +234,6 @@ private class FakeMessageRepo : MessageRepository {
     ): Long? = null
 
     override suspend fun backfillReactionsFromBodies(): Int = 0
+
+    override suspend fun reactToMessage(targetMessageId: Long, emoji: String): Message? = null
 }
