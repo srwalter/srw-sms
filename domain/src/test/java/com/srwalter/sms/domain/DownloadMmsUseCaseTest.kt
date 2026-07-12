@@ -51,7 +51,8 @@ class DownloadMmsUseCaseTest {
 
         val ok = useCase.download(1, force = true)
         assertTrue(ok is MmsDownloadResult.Ok)
-        assertEquals(MmsPendingStatus.DOWNLOADED, repo.getById(1)!!.status)
+        // Successful ingest deletes the pending queue row.
+        assertEquals(null, repo.getById(1))
     }
 
     @Test
@@ -104,8 +105,8 @@ class DownloadMmsUseCaseTest {
         val r = useCase.download(5)
         assertTrue(r is MmsDownloadResult.Ok)
         assertEquals(1, messages.inboundMms.size)
-        assertEquals(MmsPendingStatus.DOWNLOADED, repo.getById(5)!!.status)
-        assertTrue(repo.getById(5)!!.messageId != null)
+        // Pending queue cleaned up after ingest into a conversation.
+        assertEquals(null, repo.getById(5))
     }
 
     private fun samplePending(id: Long) = MmsPending(
