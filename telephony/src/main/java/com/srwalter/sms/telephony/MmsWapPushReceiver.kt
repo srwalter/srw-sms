@@ -18,9 +18,8 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * Default-SMS exclusive MMS WAP push receiver (PR12).
- * Parses NotificationInd best-effort, applies URL policy, persists mms_pending.
- * Download is scheduled only when mms_enabled (PR13).
+ * Default-SMS exclusive MMS WAP push receiver.
+ * Parses NotificationInd, persists mms_pending, schedules download when enabled.
  */
 @AndroidEntryPoint
 class MmsWapPushReceiver : BroadcastReceiver() {
@@ -29,17 +28,37 @@ class MmsWapPushReceiver : BroadcastReceiver() {
     lateinit var ingestMmsNotificationUseCase: IngestMmsNotificationUseCase
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION) return
+        if (intent.action != Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION &&
+            intent.action != Telephony.Sms.Intents.WAP_PUSH_RECEIVED_ACTION
+        ) {
+            Log.w(TAG, "Ignoring action=${intent.action}")
+            return
+        }
+        val mime = intent.type ?: intent.getStringExtra("mimeType")
+        Log.i(
+            TAG,
+            "WAP_PUSH action=${intent.action} type=$mime extras=${intent.extras?.keySet()?.joinToString()}",
+        )
+
         val pendingResult = goAsync()
         val appContext = context.applicationContext
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
             try {
-                val data = intent.getByteArrayExtra("data")
-                    ?: intent.getByteArrayExtra("pdu")
+                val data = extractPdu(intent)
+                if (data == null || data.isEmpty()) {
+                    Log.w(TAG, "WAP_PUSH empty PDU (keys=${intent.extras?.keySet()})")
+                    return@launch
+                }
+                Log.i(TAG, "WAP_PUSH pduBytes=${data.size} head=${data.take(8).joinToString(" ") { "%02x".format(it) }}")
+
                 val parsed = MmsNotificationParser.parse(data)
                 if (parsed == null) {
-                    Log.w(TAG, "WAP_PUSH could not extract content-location")
+                    Log.w(
+                        TAG,
+                        "WAP_PUSH could not extract content-location " +
+                            "(bytes=${data.size}, asciiHint=${data.toString(Charsets.ISO_8859_1).take(200)})",
+                    )
                     return@launch
                 }
                 val subId = extractSubId(intent)
@@ -48,11 +67,12 @@ class MmsWapPushReceiver : BroadcastReceiver() {
                     TAG,
                     "MMS notif accepted=${result.accepted} reason=${result.reason} " +
                         "id=${result.pendingId} schedule=${result.scheduleDownload} " +
-                        "url=${parsed.contentLocation.take(80)}",
+                        "url=${parsed.contentLocation.take(120)} from=${parsed.fromAddress}",
                 )
                 if (result.scheduleDownload) {
                     result.pendingId?.let { id ->
                         MmsDownloadWorker.enqueue(appContext, id, force = false)
+                        Log.i(TAG, "Enqueued MmsDownloadWorker for pending=$id")
                     }
                 }
             } catch (t: Throwable) {
@@ -61,6 +81,23 @@ class MmsWapPushReceiver : BroadcastReceiver() {
                 pendingResult.finish()
             }
         }
+    }
+
+    private fun extractPdu(intent: Intent): ByteArray? {
+        // Framework typically puts the MMS NotificationInd in "data" after WSP decode.
+        intent.getByteArrayExtra("data")?.takeIf { it.isNotEmpty() }?.let { return it }
+        intent.getByteArrayExtra("pdu")?.takeIf { it.isNotEmpty() }?.let { return it }
+        // Some OEMs
+        intent.getByteArrayExtra(Telephony.Sms.Intents.WAP_PUSH_RECEIVED_ACTION)?.takeIf { it.isNotEmpty() }?.let { return it }
+        val extras = intent.extras ?: return null
+        for (key in extras.keySet()) {
+            val v = extras.get(key)
+            if (v is ByteArray && v.isNotEmpty() && v.size > 8) {
+                Log.i(TAG, "Using byte[] extra key=$key size=${v.size}")
+                return v
+            }
+        }
+        return null
     }
 
     private fun extractSubId(intent: Intent): Int {
@@ -74,6 +111,10 @@ class MmsWapPushReceiver : BroadcastReceiver() {
                     "android.telephony.extra.SUBSCRIPTION_INDEX",
                     SubscriptionExtras.INVALID,
                 )
+        }
+        // PhoneConstants.SUBSCRIPTION_KEY used on some versions
+        if (intent.hasExtra("subscription_id")) {
+            extras["subscription"] = intent.getIntExtra("subscription_id", SubscriptionExtras.INVALID)
         }
         val def = try {
             SubscriptionManager.getDefaultSmsSubscriptionId()

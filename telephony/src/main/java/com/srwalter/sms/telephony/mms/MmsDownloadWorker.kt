@@ -38,11 +38,14 @@ class MmsDownloadWorker(
                     Log.i(TAG, "downloaded pending=$pendingId path=${r.localPath}")
                     Result.success()
                 }
-                is MmsDownloadResult.WaitingForMobileData,
-                is MmsDownloadResult.NeedsUserConfirm,
-                -> {
-                    Log.i(TAG, "download deferred pending=$pendingId: $r")
-                    Result.success() // terminal for this attempt; user/network will re-trigger
+                is MmsDownloadResult.WaitingForMobileData -> {
+                    Log.i(TAG, "download waiting for mobile data pending=$pendingId: $r")
+                    // Retry later when connectivity changes; do not mark success or KEEP blocks re-enqueue.
+                    Result.retry()
+                }
+                is MmsDownloadResult.NeedsUserConfirm -> {
+                    Log.i(TAG, "download needs user confirm pending=$pendingId: $r")
+                    Result.success() // wait for manual Download (force=REPLACE)
                 }
                 is MmsDownloadResult.Failed -> {
                     Log.w(TAG, "download failed pending=$pendingId: ${r.detail} retryable=${r.retryable}")
@@ -82,7 +85,8 @@ class MmsDownloadWorker(
         }
 
         fun enqueueAllPending(context: Context, ids: List<Long>) {
-            ids.forEach { enqueue(context, it, force = false) }
+            // REPLACE so enabling MMS re-runs items previously deferred/failed.
+            ids.forEach { enqueue(context, it, force = true) }
         }
     }
 }

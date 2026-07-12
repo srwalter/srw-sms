@@ -4,6 +4,9 @@ import java.net.URI
 
 /**
  * Security policy for MMS NotificationInd content-location URLs (PLAN.md).
+ *
+ * Carrier MMSC URLs often use private/link-local-style hosts that are only
+ * reachable on the MMS APN — do **not** block RFC1918 addresses.
  */
 object MmsContentLocationPolicy {
 
@@ -26,22 +29,21 @@ object MmsContentLocationPolicy {
 
         val host = uri.host?.lowercase()
         if (host.isNullOrBlank()) {
+            // Some carriers use non-standard hosts; still allow if scheme+path present
+            if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+            ) {
+                return Result(true)
+            }
             return Result(false, "missing_host")
         }
 
-        // Soft guards against obvious non-carrier targets (not a full SSRF firewall).
+        // Only block clear non-carrier local abuse targets (not RFC1918 — MMSC often private).
         if (host == "localhost" || host.endsWith(".localhost") || host == "0.0.0.0") {
             return Result(false, "blocked_host")
         }
-        if (host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.")) {
-            return Result(false, "private_ipv4")
-        }
-        if (host.startsWith("169.254.")) {
-            return Result(false, "link_local")
-        }
-        // IPv6 loopback / ULA / link-local
-        if (host == "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80")) {
-            return Result(false, "blocked_ipv6")
+        if (host == "127.0.0.1" || host == "::1") {
+            return Result(false, "loopback")
         }
 
         return Result(true)

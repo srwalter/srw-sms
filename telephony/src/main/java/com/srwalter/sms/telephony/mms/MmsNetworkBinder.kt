@@ -21,22 +21,46 @@ class MmsNetworkBinder(
     private val cm: ConnectivityManager =
         context.getSystemService(ConnectivityManager::class.java)
 
-    suspend fun requestMmsNetwork(timeoutMs: Long = 20_000L): Network? {
-        requestWith(buildMmsRequest())?.let { return it }
+    suspend fun requestMmsNetwork(timeoutMs: Long = 15_000L): Network? {
+        // Prefer already-available MMS network (no long wait).
+        findExisting(NetworkCapabilities.NET_CAPABILITY_MMS)?.let {
+            Log.i(TAG, "Using existing MMS network")
+            return it
+        }
+        requestWith(buildMmsRequest(), timeoutMs = timeoutMs)?.let {
+            Log.i(TAG, "Got MMS capability network")
+            return it
+        }
         Log.i(TAG, "MMS capability request failed/timeout; trying cellular INTERNET")
+        findExisting(NetworkCapabilities.NET_CAPABILITY_INTERNET, cellularOnly = true)?.let {
+            Log.i(TAG, "Using existing cellular INTERNET")
+            return it
+        }
         return requestWith(buildCellularInternetRequest(), timeoutMs)
+    }
+
+    private fun findExisting(
+        capability: Int,
+        cellularOnly: Boolean = true,
+    ): Network? {
+        return try {
+            cm.allNetworks.firstOrNull { network ->
+                val caps = cm.getNetworkCapabilities(network) ?: return@firstOrNull false
+                if (!caps.hasCapability(capability)) return@firstOrNull false
+                if (cellularOnly && !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                    return@firstOrNull false
+                }
+                true
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun buildMmsRequest(): NetworkRequest {
         val b = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            try {
-                b.addCapability(NetworkCapabilities.NET_CAPABILITY_MMS)
-            } catch (_: Exception) {
-                // capability constant always present from L; keep try for OEM quirks
-            }
-        }
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_MMS)
         return b.build()
     }
 
@@ -46,18 +70,25 @@ class MmsNetworkBinder(
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
 
-    private suspend fun requestWith(request: NetworkRequest, timeoutMs: Long = 20_000L): Network? {
+    private suspend fun requestWith(request: NetworkRequest, timeoutMs: Long = 15_000L): Network? {
         return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
                 val finished = AtomicBoolean(false)
                 val callback = object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
                         if (finished.compareAndSet(false, true)) {
+                            // Leave registered briefly — Network handle remains usable for openConnection.
+                            // Unregister after a short hold so the radio is not permanently requested.
                             try {
-                                cm.unregisterNetworkCallback(this)
-                            } catch (_: Exception) {
+                                cont.resume(network)
+                            } finally {
+                                // Unregister on a delay would be ideal; immediate unregister is OK
+                                // because we bindProcessToNetwork / use Network.openConnection.
+                                try {
+                                    cm.unregisterNetworkCallback(this)
+                                } catch (_: Exception) {
+                                }
                             }
-                            cont.resume(network)
                         }
                     }
 
