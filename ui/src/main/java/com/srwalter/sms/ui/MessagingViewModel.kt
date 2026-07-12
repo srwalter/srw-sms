@@ -5,9 +5,11 @@ import androidx.lifecycle.viewModelScope
 import com.srwalter.sms.common.ImportDefaults
 import com.srwalter.sms.common.ImportProgress
 import com.srwalter.sms.common.ImportProgressStore
+import com.srwalter.sms.domain.DownloadMmsUseCase
 import com.srwalter.sms.domain.FolderNotificationConfig
 import com.srwalter.sms.domain.Idempotency
 import com.srwalter.sms.domain.MarkReadUseCase
+import com.srwalter.sms.domain.MmsDownloadFeedback
 import com.srwalter.sms.domain.NotificationPolicyEngine
 import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.MessageRepository
@@ -65,6 +67,7 @@ class MessagingViewModel @Inject constructor(
     private val mmsFeatureFlags: MmsFeatureFlags,
     private val mmsPendingRepository: MmsPendingRepository,
     private val mmsDownloadGateway: Provider<MmsDownloadGateway>,
+    private val downloadMmsUseCase: DownloadMmsUseCase,
 ) : ViewModel() {
 
     val spamRules: StateFlow<List<SpamRule>> = spamRuleRepository.observeRules()
@@ -363,8 +366,9 @@ class MessagingViewModel @Inject constructor(
     }
 
     /**
-     * Manual retrieve: runs immediately (not only WorkManager) so the Download button
-     * updates status even when the background worker is delayed or constrained.
+     * Manual retrieve: calls [DownloadMmsUseCase] directly (injected into the ViewModel).
+     * Do not route this through [MmsDownloadGateway] with a use-case dependency — that
+     * previously broke Hilt Singleton generation (Nest accessor NoSuchMethodError).
      */
     fun requestMmsDownload(pendingId: Long) {
         if (pendingId in _mmsDownloadInFlight.value) return
@@ -372,16 +376,15 @@ class MessagingViewModel @Inject constructor(
             _mmsDownloadInFlight.value = _mmsDownloadInFlight.value + pendingId
             _mmsDownloadFeedback.value = "Downloading #$pendingId…"
             try {
-                // Best-effort mark so UI flips immediately if worker path is slow
                 mmsPendingRepository.updateStatus(
                     pendingId,
                     MmsPendingStatus.DOWNLOADING,
                     detail = "user_requested",
                 )
-                val msg = mmsDownloadGateway.get().downloadNow(pendingId, force = true)
-                _mmsDownloadFeedback.value = msg
+                val result = downloadMmsUseCase.download(pendingId, force = true)
+                _mmsDownloadFeedback.value = MmsDownloadFeedback.format(result)
             } catch (t: Throwable) {
-                _mmsDownloadFeedback.value = "Error: ${t.message ?: t::class.java.simpleName}"
+                _mmsDownloadFeedback.value = MmsDownloadFeedback.formatError(t)
                 mmsPendingRepository.updateStatus(
                     pendingId,
                     MmsPendingStatus.FAILED,

@@ -5,8 +5,6 @@ import com.srwalter.sms.data.ImportDepsHolder
 import com.srwalter.sms.data.SmsImportHelper
 import com.srwalter.sms.data.SpamReclassifyWorker
 import com.srwalter.sms.data.db.SrwSmsDatabase
-import com.srwalter.sms.domain.DownloadMmsUseCase
-import com.srwalter.sms.domain.ports.MmsDownloadResult
 import com.srwalter.sms.telephony.mms.MmsDownloadWorker
 import com.srwalter.sms.ui.HistoryImportGateway
 import com.srwalter.sms.ui.MmsDownloadGateway
@@ -58,11 +56,15 @@ object ImportModule {
         }
     }
 
+    /**
+     * WorkManager enqueue only. Immediate download is [com.srwalter.sms.domain.DownloadMmsUseCase]
+     * injected into MessagingViewModel — wiring that use case here previously caused a runtime
+     * NoSuchMethodError on Dagger Nest accessors for provideDownloadMmsUseCaseProvider.
+     */
     @Provides
     @Singleton
     fun provideMmsDownloadGateway(
         @ApplicationContext context: Context,
-        downloadMmsUseCase: DownloadMmsUseCase,
     ): MmsDownloadGateway = object : MmsDownloadGateway {
         override fun enqueueDownload(pendingId: Long, force: Boolean) {
             MmsDownloadWorker.enqueue(context, pendingId, force = force)
@@ -70,19 +72,6 @@ object ImportModule {
 
         override fun enqueueDownloads(pendingIds: List<Long>) {
             MmsDownloadWorker.enqueueAllPending(context, pendingIds)
-        }
-
-        override suspend fun downloadNow(pendingId: Long, force: Boolean): String {
-            return when (val r = downloadMmsUseCase.download(pendingId, force = force)) {
-                is MmsDownloadResult.Ok ->
-                    if (r.localPath.isNotBlank()) "Downloaded" else "Already downloaded"
-                is MmsDownloadResult.WaitingForMobileData ->
-                    "Need mobile data: ${r.detail}"
-                is MmsDownloadResult.NeedsUserConfirm ->
-                    "Needs confirmation: ${r.detail}"
-                is MmsDownloadResult.Failed ->
-                    "Failed: ${r.detail}"
-            }
         }
     }
 }
