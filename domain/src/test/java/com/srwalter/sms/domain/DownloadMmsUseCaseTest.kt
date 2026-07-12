@@ -314,7 +314,10 @@ class DownloadMmsUseCaseTest {
             photoUri: String?,
         ) = Unit
         override suspend fun importHistoryBatch(rows: List<com.srwalter.sms.domain.ports.HistoryImportRow>): Int = 0
+        override suspend fun importMmsHistoryBatch(rows: List<com.srwalter.sms.domain.ports.HistoryMmsImportRow>): Int = 0
         override suspend fun rekeyAndMergeDuplicateThreads(): Int = 0
         override suspend fun refreshContactLinks(resolve: suspend (String) -> ResolvedContact?): Int = 0
+        override suspend fun listAllAttachmentLocalPaths(): List<String> = emptyList()
+        override suspend fun listNeedingProviderSync(): List<Message> = emptyList()
     }
 }

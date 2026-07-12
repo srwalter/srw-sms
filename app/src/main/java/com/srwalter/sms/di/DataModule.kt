@@ -33,8 +33,12 @@ object DataModule {
 
     @Provides
     @Singleton
-    fun provideMessageRepository(db: SrwSmsDatabase): MessageRepository =
-        MessageRepositoryImpl(db)
+    fun provideMessageRepository(
+        db: SrwSmsDatabase,
+        @ApplicationContext context: Context,
+        gates: ProviderWriteGates,
+    ): MessageRepository =
+        MessageRepositoryImpl(db, appContext = context, gates = gates)
 
     @Provides
     @Singleton

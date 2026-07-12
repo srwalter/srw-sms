@@ -74,6 +74,12 @@ interface MessageRepository {
     suspend fun importHistoryBatch(rows: List<HistoryImportRow>): Int
 
     /**
+     * Bulk import MMS rows (provider + local part files already prepared).
+     * @return number of newly inserted messages
+     */
+    suspend fun importMmsHistoryBatch(rows: List<HistoryMmsImportRow>): Int
+
+    /**
      * Re-normalize thread address keys and merge threads that are the same contact
      * under different number formats (e.g. `5022656502` vs `+15022656502`).
      * @return number of threads removed by merging
@@ -85,6 +91,12 @@ interface MessageRepository {
      * ContactsContract changes or READ_CONTACTS is granted.
      */
     suspend fun refreshContactLinks(resolve: suspend (address: String) -> ResolvedContact?): Int
+
+    /** All attachment local paths (for orphan GC). */
+    suspend fun listAllAttachmentLocalPaths(): List<String>
+
+    /** Messages still needing a provider dual-write. */
+    suspend fun listNeedingProviderSync(): List<Message>
 }
 
 /**
@@ -100,6 +112,24 @@ data class HistoryImportRow(
     val subscriptionId: Int,
     val read: Boolean,
     val idempotencyKey: String,
+)
+
+/**
+ * One provider MMS row for bulk import (PR16). Parts are already on disk under files/mms/.
+ */
+data class HistoryMmsImportRow(
+    val providerMmsId: Long,
+    val address: String,
+    val senderAddress: String,
+    val body: String,
+    val subject: String?,
+    val timestamp: Long,
+    val isInbound: Boolean,
+    val providerThreadId: Long?,
+    val subscriptionId: Int,
+    val read: Boolean,
+    val idempotencyKey: String,
+    val attachments: List<com.srwalter.sms.model.AttachmentDraft> = emptyList(),
 )
 
 interface SpamRuleRepository {

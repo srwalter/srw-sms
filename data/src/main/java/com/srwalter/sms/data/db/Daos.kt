@@ -67,6 +67,9 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE provider_sms_id = :providerId LIMIT 1")
     suspend fun findByProviderSmsId(providerId: Long): MessageEntity?
 
+    @Query("SELECT * FROM messages WHERE provider_mms_id = :providerId LIMIT 1")
+    suspend fun findByProviderMmsId(providerId: Long): MessageEntity?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(message: MessageEntity): Long
 
@@ -80,6 +83,11 @@ interface MessageDao {
         "SELECT provider_sms_id FROM messages WHERE provider_sms_id IS NOT NULL AND provider_sms_id IN (:ids)",
     )
     suspend fun existingProviderSmsIds(ids: List<Long>): List<Long>
+
+    @Query(
+        "SELECT provider_mms_id FROM messages WHERE provider_mms_id IS NOT NULL AND provider_mms_id IN (:ids)",
+    )
+    suspend fun existingProviderMmsIds(ids: List<Long>): List<Long>
 
     @Query("SELECT idempotency_key FROM messages WHERE idempotency_key IN (:keys)")
     suspend fun existingIdempotencyKeys(keys: List<String>): List<String>
@@ -283,6 +291,12 @@ interface AttachmentDao {
 
     @Query("DELETE FROM attachments WHERE message_id = :messageId")
     suspend fun deleteForMessage(messageId: Long)
+
+    @Query("SELECT local_path FROM attachments")
+    suspend fun allLocalPaths(): List<String>
+
+    @Query("SELECT * FROM attachments WHERE message_id IN (:messageIds)")
+    suspend fun listForMessages(messageIds: List<Long>): List<AttachmentEntity>
 }
 
 @Dao

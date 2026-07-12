@@ -1,5 +1,9 @@
 package com.srwalter.sms.data
 
+import android.content.Context
+import android.net.Uri
+import android.provider.Telephony
+import android.util.Log
 import androidx.room.withTransaction
 import com.srwalter.sms.common.PhoneNormalize
 import com.srwalter.sms.data.db.AttachmentEntity
@@ -9,6 +13,7 @@ import com.srwalter.sms.data.db.ThreadEntity
 import com.srwalter.sms.data.db.ThreadParticipantEntity
 import com.srwalter.sms.domain.FolderRouter
 import com.srwalter.sms.domain.ports.HistoryImportRow
+import com.srwalter.sms.domain.ports.HistoryMmsImportRow
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.model.Attachment
 import com.srwalter.sms.model.Direction
@@ -22,9 +27,12 @@ import com.srwalter.sms.model.OutboundMmsDraft
 import com.srwalter.sms.model.ThreadSummary
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.io.File
 
 class MessageRepositoryImpl(
     private val db: SrwSmsDatabase,
+    private val appContext: Context? = null,
+    private val gates: ProviderWriteGates? = null,
 ) : MessageRepository {
 
     private val threads = db.threadDao()
@@ -284,13 +292,85 @@ class MessageRepositoryImpl(
 
     override suspend fun deleteMessage(messageId: Long) {
         val msg = messages.getById(messageId) ?: return
+        // Dual-write delete: pending_provider_delete first (anti-resurrection), then provider, then Room.
+        msg.provider_sms_id?.let { id ->
+            gates?.recordPendingDelete(id, messageId)
+            if (bestEffortDeleteProviderSms(id)) {
+                gates?.clearPendingDelete(id)
+                gates?.logSelfWrite(Telephony.Sms.CONTENT_URI.toString(), id, "DELETE")
+            }
+        }
+        msg.provider_mms_id?.let { id ->
+            gates?.recordPendingDelete(id, messageId)
+            if (bestEffortDeleteProviderMms(id)) {
+                gates?.clearPendingDelete(id)
+                gates?.logSelfWrite(Telephony.Mms.CONTENT_URI.toString(), id, "DELETE")
+            }
+        }
+        attachments.listForMessage(messageId).forEach { att ->
+            runCatching { File(att.local_path).delete() }
+        }
+        attachments.deleteForMessage(messageId)
         messages.delete(messageId)
         recomputeThreadFolder(msg.thread_id)
     }
 
     override suspend fun deleteThread(threadId: Long) {
+        val msgs = messages.listForThread(threadId)
+        for (msg in msgs) {
+            msg.provider_sms_id?.let { id ->
+                gates?.recordPendingDelete(id, msg.id)
+                if (bestEffortDeleteProviderSms(id)) {
+                    gates?.clearPendingDelete(id)
+                    gates?.logSelfWrite(Telephony.Sms.CONTENT_URI.toString(), id, "DELETE")
+                }
+            }
+            msg.provider_mms_id?.let { id ->
+                gates?.recordPendingDelete(id, msg.id)
+                if (bestEffortDeleteProviderMms(id)) {
+                    gates?.clearPendingDelete(id)
+                    gates?.logSelfWrite(Telephony.Mms.CONTENT_URI.toString(), id, "DELETE")
+                }
+            }
+            attachments.listForMessage(msg.id).forEach { att ->
+                runCatching { File(att.local_path).delete() }
+            }
+            attachments.deleteForMessage(msg.id)
+        }
         messages.deleteForThread(threadId)
         threads.delete(threadId)
+    }
+
+    /** @return true if provider accepted the delete (or row already gone without error). */
+    private fun bestEffortDeleteProviderSms(providerId: Long): Boolean {
+        val ctx = appContext ?: return false
+        return try {
+            ctx.contentResolver.delete(
+                Uri.withAppendedPath(Telephony.Sms.CONTENT_URI, providerId.toString()),
+                null,
+                null,
+            )
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "provider SMS delete failed id=$providerId", t)
+            false
+        }
+    }
+
+    /** @return true if provider accepted the delete (or row already gone without error). */
+    private fun bestEffortDeleteProviderMms(providerId: Long): Boolean {
+        val ctx = appContext ?: return false
+        return try {
+            ctx.contentResolver.delete(
+                Uri.withAppendedPath(Telephony.Mms.CONTENT_URI, providerId.toString()),
+                null,
+                null,
+            )
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "provider MMS delete failed id=$providerId", t)
+            false
+        }
     }
 
     override suspend fun setFolderOverride(threadId: Long, folder: Folder?) {
@@ -531,6 +611,84 @@ class MessageRepositoryImpl(
         }
     }
 
+    override suspend fun importMmsHistoryBatch(rows: List<HistoryMmsImportRow>): Int {
+        if (rows.isEmpty()) return 0
+        return db.withTransaction {
+            val existingProvider = HashSet<Long>()
+            val existingKeys = HashSet<String>()
+            rows.map { it.providerMmsId }.chunked(SQLITE_MAX_VARS).forEach { chunk ->
+                existingProvider.addAll(messages.existingProviderMmsIds(chunk))
+            }
+            rows.map { it.idempotencyKey }.chunked(SQLITE_MAX_VARS).forEach { chunk ->
+                existingKeys.addAll(messages.existingIdempotencyKeys(chunk))
+            }
+            val toInsert = rows.filter {
+                it.providerMmsId !in existingProvider && it.idempotencyKey !in existingKeys
+            }
+            if (toInsert.isEmpty()) return@withTransaction 0
+
+            var inserted = 0
+            for (row in toInsert) {
+                val addressKey = PhoneNormalize.normalizedAddressKey(listOf(row.address))
+                val threadId = ensureThread(
+                    addressKey = addressKey,
+                    address = row.address,
+                    providerThreadId = row.providerThreadId,
+                    displayName = row.address,
+                    direction = if (row.isInbound) Direction.IN else Direction.OUT,
+                    body = row.body.ifBlank { row.subject.orEmpty().ifBlank { "MMS" } },
+                    timestamp = row.timestamp,
+                    isSpam = false,
+                )
+                val entity = MessageEntity(
+                    thread_id = threadId,
+                    provider_mms_id = row.providerMmsId,
+                    idempotency_key = row.idempotencyKey,
+                    type = "MMS",
+                    direction = if (row.isInbound) Direction.IN.name else Direction.OUT.name,
+                    sender_address = row.senderAddress,
+                    body = row.body.ifBlank { row.subject.orEmpty().ifBlank { "(MMS)" } },
+                    subject = row.subject,
+                    timestamp = row.timestamp,
+                    subscription_id = row.subscriptionId,
+                    status = if (row.isInbound) MessageStatus.RECEIVED.name else MessageStatus.SENT.name,
+                    read = row.read || !row.isInbound,
+                    is_spam = false,
+                    needs_provider_sync = false,
+                )
+                val id = try {
+                    messages.insert(entity)
+                } catch (_: Exception) {
+                    continue
+                }
+                if (row.attachments.isNotEmpty()) {
+                    attachments.insertAll(
+                        row.attachments.map { a ->
+                            AttachmentEntity(
+                                message_id = id,
+                                part_index = a.partIndex,
+                                content_type = a.contentType,
+                                file_name = a.fileName,
+                                local_path = a.localPath,
+                                size_bytes = a.sizeBytes,
+                                provider_part_id = a.providerPartId,
+                            )
+                        },
+                    )
+                }
+                recomputeThreadFolder(threadId)
+                inserted++
+            }
+            inserted
+        }
+    }
+
+    override suspend fun listAllAttachmentLocalPaths(): List<String> =
+        attachments.allLocalPaths()
+
+    override suspend fun listNeedingProviderSync(): List<Message> =
+        messages.needingProviderSync().map { it.toModel() }
+
     private suspend fun ensureThread(
         addressKey: String,
         address: String,
@@ -668,6 +826,7 @@ class MessageRepositoryImpl(
     }
 
     companion object {
+        private const val TAG = "MessageRepository"
         private const val SQLITE_MAX_VARS = 500
         private const val BATCH_INSERT_SIZE = 200
     }

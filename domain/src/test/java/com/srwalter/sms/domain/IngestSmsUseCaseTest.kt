@@ -200,9 +200,15 @@ private class FakeMessageRepo : MessageRepository {
     override suspend fun importHistoryBatch(rows: List<com.srwalter.sms.domain.ports.HistoryImportRow>): Int =
         rows.size
 
+    override suspend fun importMmsHistoryBatch(rows: List<com.srwalter.sms.domain.ports.HistoryMmsImportRow>): Int = 0
+
     override suspend fun rekeyAndMergeDuplicateThreads(): Int = 0
 
     override suspend fun refreshContactLinks(
         resolve: suspend (address: String) -> com.srwalter.sms.domain.ports.ResolvedContact?,
     ): Int = 0
+
+    override suspend fun listAllAttachmentLocalPaths(): List<String> = emptyList()
+
+    override suspend fun listNeedingProviderSync(): List<Message> = emptyList()
 }

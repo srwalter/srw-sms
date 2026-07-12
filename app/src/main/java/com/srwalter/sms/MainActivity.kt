@@ -26,6 +26,9 @@ import com.srwalter.sms.data.ImportDepsHolder
 import com.srwalter.sms.data.ProviderWriteGates
 import com.srwalter.sms.data.ReclassifyDeps
 import com.srwalter.sms.data.ReclassifyDepsHolder
+import com.srwalter.sms.data.ReconcileDeps
+import com.srwalter.sms.data.ReconcileDepsHolder
+import com.srwalter.sms.data.ReconcileWorker
 import com.srwalter.sms.data.SmsImportHelper
 import com.srwalter.sms.data.SpamReclassifyHelper
 import com.srwalter.sms.data.db.SrwSmsDatabase
@@ -70,11 +73,17 @@ class MainActivity : ComponentActivity() {
         ReclassifyDepsHolder.deps = ReclassifyDeps(
             helper = SpamReclassifyHelper(db, spamClassifier),
         )
+        ReconcileDepsHolder.deps = ReconcileDeps(
+            db = db,
+            messageRepository = messageRepository,
+        )
         contactRefresh = ContactRefreshCoordinator(contactRepository, messageRepository).also {
             it.start()
         }
         activityScope.launch {
             runCatching { messageRepository.rekeyAndMergeDuplicateThreads() }
+            // PR16: opportunistic reconcile + orphan GC
+            runCatching { ReconcileWorker.enqueue(this@MainActivity) }
         }
 
         val deepLinkThreadId = intent.threadIdExtra()

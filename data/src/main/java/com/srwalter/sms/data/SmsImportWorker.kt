@@ -148,6 +148,21 @@ class SmsImportHelper(
             }
             flushChunk()
 
+            // PR16: best-effort MMS history after SMS (same single-flight lock)
+            val mmsImported = try {
+                MmsImportHelper(context, messageRepository, gates).importMms(
+                    maxMessages = maxMessages?.coerceAtMost(200) ?: 200,
+                    pendingDeletes = pendingDeletes,
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "MMS import failed (continuing)", t)
+                0
+            }
+            imported += mmsImported
+            if (mmsImported > 0) {
+                ImportProgressStore.update(processed = processed, imported = imported, total = total)
+            }
+
             // Contact titles: once per unique address among imported set
             applyContactsForImportedAddresses(addressKeysTouched, contactCache)
 
@@ -157,10 +172,19 @@ class SmsImportHelper(
                 Log.i(TAG, "merged $merged duplicate threads after import")
             }
 
+            // PR16: orphan media GC after import
+            runCatching {
+                val n = MmsOrphanGc.run(context, messageRepository)
+                if (n > 0) Log.i(TAG, "orphan GC removed $n dirs")
+            }
+
             db.appMetaDao().put(
                 com.srwalter.sms.data.db.AppMetaEntity(META_IMPORT_PROMPT_DONE, "1"),
             )
-            Log.i(TAG, "imported $imported messages (limit=$maxMessages, scanned=$processed)")
+            Log.i(
+                TAG,
+                "imported $imported messages (sms+mms, mms=+$mmsImported, limit=$maxMessages, scanned=$processed)",
+            )
         } catch (t: Throwable) {
             Log.e(TAG, "import failed", t)
             throw t
