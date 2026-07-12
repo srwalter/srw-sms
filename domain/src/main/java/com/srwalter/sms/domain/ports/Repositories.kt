@@ -131,6 +131,13 @@ interface MessageRepository {
         recipients: List<String>,
         providerThreadId: Long? = null,
     ): Long?
+
+    /**
+     * Scan existing message bodies for reaction SMS and attach emoji → target.
+     * Safe to call repeatedly (skips rows that already have [reactionEmoji]).
+     * @return number of messages marked as reactions
+     */
+    suspend fun backfillReactionsFromBodies(): Int
 }
 
 /**

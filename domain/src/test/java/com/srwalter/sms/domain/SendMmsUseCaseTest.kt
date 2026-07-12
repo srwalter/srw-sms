@@ -219,5 +219,7 @@ class SendMmsUseCaseTest {
             recipients: List<String>,
             providerThreadId: Long?,
         ): Long? = null
+
+        override suspend fun backfillReactionsFromBodies(): Int = 0
     }
 }

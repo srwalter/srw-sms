@@ -244,5 +244,7 @@ class IngestDownloadedMmsUseCaseTest {
             recipients: List<String>,
             providerThreadId: Long?,
         ): Long? = null
+
+        override suspend fun backfillReactionsFromBodies(): Int = 0
     }
 }

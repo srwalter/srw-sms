@@ -712,7 +712,7 @@ class MessageRepositoryImpl(
         for (m in all) {
             if (m.reaction_emoji != null) continue
             val parsed = ReactionParser.parse(m.body) ?: continue
-            val targetId = findReactionTarget(threadId, parsed.targetBody) ?: continue
+            val targetId = findReactionTarget(threadId, parsed.targetBody)
             if (targetId == m.id) continue
             messages.update(
                 m.copy(
@@ -721,6 +721,20 @@ class MessageRepositoryImpl(
                 ),
             )
         }
+    }
+
+    override suspend fun backfillReactionsFromBodies(): Int {
+        var marked = 0
+        for (t in threads.getAll()) {
+            val before = messages.listForThread(t.id).count { it.reaction_emoji != null }
+            linkReactionsInThread(t.id)
+            val after = messages.listForThread(t.id).count { it.reaction_emoji != null }
+            marked += (after - before).coerceAtLeast(0)
+            if (after != before) {
+                recomputeThreadFolder(t.id)
+            }
+        }
+        return marked
     }
 
     override suspend fun importMmsHistoryBatch(rows: List<HistoryMmsImportRow>): Int {
