@@ -543,6 +543,7 @@ fun ThreadDetailScreen(
     var sending by remember(threadId) { mutableStateOf(false) }
     var showRename by remember(threadId) { mutableStateOf(false) }
     var renameDraft by remember(threadId) { mutableStateOf("") }
+    var menuExpanded by remember(threadId) { mutableStateOf(false) }
     val pendingAttachments = remember(threadId) { mutableStateListOf<Pair<String, String>>() }
     val segments = viewModel.segmentCount(replyText)
     val sendFeedback by viewModel.sendFeedback.collectAsState()
@@ -626,28 +627,66 @@ fun ThreadDetailScreen(
                     }
                 },
                 actions = {
-                    if (thread?.isGroup == true) {
-                        TextButton(
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.testTag("thread_menu"),
+                    ) {
+                        Text(
+                            text = "\u2630", // hamburger
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        if (thread?.isGroup == true) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                onClick = {
+                                    menuExpanded = false
+                                    renameDraft = thread?.displayName.orEmpty()
+                                    showRename = true
+                                },
+                                modifier = Modifier.testTag("thread_rename"),
+                            )
+                        }
+                        if (thread?.folder == Folder.ARCHIVE || thread?.folderOverride == Folder.ARCHIVE) {
+                            DropdownMenuItem(
+                                text = { Text("Unarchive") },
+                                onClick = {
+                                    menuExpanded = false
+                                    viewModel.unarchiveThread(threadId)
+                                },
+                                modifier = Modifier.testTag("thread_unarchive"),
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text("Archive") },
+                                onClick = {
+                                    menuExpanded = false
+                                    viewModel.archiveThread(threadId)
+                                },
+                                modifier = Modifier.testTag("thread_archive"),
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Not spam") },
                             onClick = {
-                                renameDraft = thread?.displayName.orEmpty()
-                                showRename = true
+                                menuExpanded = false
+                                viewModel.notSpam(threadId)
                             },
-                            modifier = Modifier.testTag("thread_rename"),
-                        ) { Text("Rename") }
+                            modifier = Modifier.testTag("thread_not_spam"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Spam") },
+                            onClick = {
+                                menuExpanded = false
+                                viewModel.moveTo(threadId, Folder.SPAM)
+                            },
+                            modifier = Modifier.testTag("thread_spam"),
+                        )
                     }
-                    if (thread?.folder == Folder.ARCHIVE || thread?.folderOverride == Folder.ARCHIVE) {
-                        TextButton(
-                            onClick = { viewModel.unarchiveThread(threadId) },
-                            modifier = Modifier.testTag("thread_unarchive"),
-                        ) { Text("Unarchive") }
-                    } else {
-                        TextButton(
-                            onClick = { viewModel.archiveThread(threadId) },
-                            modifier = Modifier.testTag("thread_archive"),
-                        ) { Text("Archive") }
-                    }
-                    Button(onClick = { viewModel.notSpam(threadId) }) { Text("Not spam") }
-                    Button(onClick = { viewModel.moveTo(threadId, Folder.SPAM) }) { Text("Spam") }
                 },
             )
         },
