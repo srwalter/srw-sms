@@ -60,8 +60,7 @@ object MmsSendReqBuilder {
         out.write(0x81) // Insert-address-token
 
         for (raw in recipients) {
-            val e164 = PhoneNormalize.normalize(raw)
-            if (e164.isBlank()) continue
+            val e164 = PhoneNormalize.normalizeOutbound(raw) ?: continue
             out.write(TO)
             writeEncodedStringAddress(out, e164)
         }

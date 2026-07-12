@@ -40,6 +40,29 @@ class SendMmsUseCaseTest {
     }
 
     @Test
+    fun rejectsInvalidRecipientsAndNormalizesValid() = runBlocking {
+        val uc = buildUseCase()
+        val bad = uc.send(recipients = listOf("Alice", "12"), body = "hi", force = true)
+        assertTrue(bad.result is MmsSendResult.Failed)
+        assertTrue((bad.result as MmsSendResult.Failed).detail.startsWith("invalid_recipients"))
+
+        val transport = FakeTransport(MmsSendResult.Ok(1L))
+        val ok = SendMmsUseCase(
+            messageRepository = FakeMessages(),
+            telephonyMmsWriter = FakeWriter(),
+            transport = transport,
+            featureFlags = FakeFlags(true),
+        ).send(
+            recipients = listOf("502-555-1212", "+15025551212"),
+            body = "hi",
+            force = true,
+        )
+        assertTrue(ok.result is MmsSendResult.Ok)
+        // Deduped to one E.164 destination
+        assertEquals(listOf("+15025551212"), transport.lastRecipients)
+    }
+
+    @Test
     fun rejectsOversize() = runBlocking {
         val uc = buildUseCase()
         val big = AttachmentDraft(0, "image/jpeg", "x.jpg", "/x", MmsSizeLimits.MAX_TOTAL_BYTES + 10L)
@@ -104,11 +127,13 @@ class SendMmsUseCaseTest {
 
     private class FakeTransport(private val sendResult: MmsSendResult) : MmsTransport {
         var sendCalls = 0
+        var lastRecipients: List<String> = emptyList()
         override suspend fun download(pending: MmsPending, allowRoaming: Boolean) =
             MmsDownloadResult.Failed("n/a", false)
 
         override suspend fun send(request: MmsSendRequest): MmsSendResult {
             sendCalls++
+            lastRecipients = request.recipients
             return sendResult
         }
     }

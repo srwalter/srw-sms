@@ -1,6 +1,8 @@
 package com.srwalter.sms.common
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,5 +44,42 @@ class PhoneNormalizeTest {
     @Test
     fun alreadyE164_international() {
         assertEquals("+447911123456", PhoneNormalize.normalize("+44 7911 123456"))
+    }
+
+    @Test
+    fun outbound_acceptsDialableAndShortCodes() {
+        assertEquals("+15022656502", PhoneNormalize.normalizeOutbound("502-265-6502"))
+        assertEquals("+15022656502", PhoneNormalize.normalizeOutbound("(502) 265-6502"))
+        assertEquals("88022", PhoneNormalize.normalizeOutbound("88022"))
+        assertTrue(PhoneNormalize.isValidOutbound("+447911123456"))
+    }
+
+    @Test
+    fun outbound_rejectsNamesAndJunk() {
+        assertNull(PhoneNormalize.normalizeOutbound("Alice"))
+        assertNull(PhoneNormalize.normalizeOutbound("AMAZON"))
+        assertNull(PhoneNormalize.normalizeOutbound(""))
+        assertNull(PhoneNormalize.normalizeOutbound("12"))
+        assertNull(PhoneNormalize.normalizeOutbound("+++"))
+        assertFalse(PhoneNormalize.isValidOutbound("not-a-number"))
+    }
+
+    @Test
+    fun parseRecipientsForSend_normalizesDedupesAndReportsInvalid() {
+        val v = PhoneNormalize.parseRecipientsForSend(
+            "5022656502, +1 502 265 6502; Alice, 88022",
+        )
+        assertEquals(listOf("+15022656502", "88022"), v.valid)
+        assertEquals(listOf("Alice"), v.invalid)
+        assertFalse(v.ok)
+        assertTrue(v.errorMessage()!!.contains("Alice"))
+    }
+
+    @Test
+    fun parseRecipientsForSend_okWhenAllValid() {
+        val v = PhoneNormalize.parseRecipientsForSend("5022656502; 15022656503")
+        assertTrue(v.ok)
+        assertEquals(listOf("+15022656502", "+15022656503"), v.valid)
+        assertNull(v.errorMessage())
     }
 }

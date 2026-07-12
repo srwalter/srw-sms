@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.srwalter.sms.common.ImportDefaults
 import com.srwalter.sms.common.ImportProgress
 import com.srwalter.sms.common.ImportProgressStore
+import com.srwalter.sms.common.PhoneNormalize
 import com.srwalter.sms.domain.DownloadMmsUseCase
 import com.srwalter.sms.domain.FolderNotificationConfig
 import com.srwalter.sms.domain.Idempotency
@@ -213,11 +214,11 @@ class MessagingViewModel @Inject constructor(
     private val _sendFeedback = MutableStateFlow<String?>(null)
     val sendFeedback: StateFlow<String?> = _sendFeedback.asStateFlow()
 
+    /**
+     * Normalized unique recipients for UI hints (group count). Invalid tokens are dropped.
+     */
     fun parseRecipients(raw: String): List<String> =
-        raw.split(',', ';', '\n', '\r')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
+        PhoneNormalize.parseRecipientsForSend(raw).valid
 
     /**
      * Debounced address-book search for the incomplete last recipient token.
@@ -246,7 +247,8 @@ class MessagingViewModel @Inject constructor(
     /** Apply a contact pick into the multi-recipient field; returns the new "To" text. */
     fun applyContactSuggestion(raw: String, suggestion: ContactSuggestion): String {
         clearContactSuggestions()
-        return RecipientField.replaceLastToken(raw, suggestion.number)
+        val number = PhoneNormalize.normalizeOutbound(suggestion.number) ?: suggestion.number.trim()
+        return RecipientField.replaceLastToken(raw, number)
     }
 
     fun sendSms(
@@ -256,12 +258,13 @@ class MessagingViewModel @Inject constructor(
         onDone: (Long?) -> Unit = {},
     ) {
         viewModelScope.launch {
-            val recipients = parseRecipients(address)
-            if (recipients.isEmpty()) {
-                _sendFeedback.value = "Add at least one recipient"
+            val validation = PhoneNormalize.parseRecipientsForSend(address)
+            validation.errorMessage()?.let { err ->
+                _sendFeedback.value = err
                 onDone(null)
                 return@launch
             }
+            val recipients = validation.valid
             val parts = attachmentPaths.mapIndexed { i, (path, mime) ->
                 val file = java.io.File(path)
                 AttachmentDraft(
@@ -333,6 +336,9 @@ class MessagingViewModel @Inject constructor(
         is MmsSendResult.Failed -> when {
             r.detail.startsWith("mmsc_rejected") ->
                 "Carrier rejected MMS (${r.detail.removePrefix("mmsc_rejected:")})"
+            r.detail.startsWith("invalid_recipients:") ->
+                "Invalid recipient(s): ${r.detail.removePrefix("invalid_recipients:")}"
+            r.detail == "no_recipients" -> "Add at least one recipient"
             else -> "MMS failed: ${r.detail}"
         }
     }
@@ -351,7 +357,7 @@ class MessagingViewModel @Inject constructor(
                 onDone(false)
                 return@launch
             }
-            val recipients = thread.normalizedAddressKey
+            val rawRecipients = thread.normalizedAddressKey
                 .split('\u001F')
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
@@ -362,10 +368,13 @@ class MessagingViewModel @Inject constructor(
                             .takeIf { it.isNotBlank() },
                     )
                 }
-            if (recipients.isEmpty()) {
+            val validation = PhoneNormalize.validateRecipients(rawRecipients)
+            if (validation.valid.isEmpty()) {
+                _sendFeedback.value = validation.errorMessage() ?: "Invalid recipient"
                 onDone(false)
                 return@launch
             }
+            val recipients = validation.valid
             val parts = attachmentPaths.mapIndexed { i, (path, mime) ->
                 val file = java.io.File(path)
                 AttachmentDraft(

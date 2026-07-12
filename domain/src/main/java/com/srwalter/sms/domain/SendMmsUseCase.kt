@@ -34,13 +34,25 @@ class SendMmsUseCase(
         subscriptionId: Int = -1,
         force: Boolean = false,
     ): SendMmsOutcome {
-        val cleaned = recipients
-            .map { PhoneNormalize.normalize(it.trim()) }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        if (cleaned.isEmpty()) {
-            return SendMmsOutcome(null, MmsSendResult.Failed("no_recipients", retryable = false))
+        val validation = PhoneNormalize.validateRecipients(recipients)
+        if (validation.valid.isEmpty()) {
+            val detail = when {
+                validation.invalid.isNotEmpty() ->
+                    "invalid_recipients:${validation.invalid.joinToString(",")}"
+                else -> "no_recipients"
+            }
+            return SendMmsOutcome(null, MmsSendResult.Failed(detail, retryable = false))
         }
+        if (validation.invalid.isNotEmpty()) {
+            return SendMmsOutcome(
+                null,
+                MmsSendResult.Failed(
+                    "invalid_recipients:${validation.invalid.joinToString(",")}",
+                    retryable = false,
+                ),
+            )
+        }
+        val cleaned = validation.valid
         if (!featureFlags.isMmsEnabled() && !force && parts.isNotEmpty()) {
             return SendMmsOutcome(
                 null,

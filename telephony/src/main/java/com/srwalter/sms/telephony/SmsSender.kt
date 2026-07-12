@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.telephony.SmsManager
 import android.util.Log
+import com.srwalter.sms.common.PhoneNormalize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -27,6 +28,8 @@ class SmsSender(
         subscriptionId: Int,
         messageId: Long,
     ): SendResult = withContext(Dispatchers.IO) {
+        val dest = PhoneNormalize.normalizeOutbound(address)
+            ?: return@withContext SendResult.Failed("invalid_recipient:$address")
         try {
             val sm = smsManager(subscriptionId)
             val parts = sm.divideMessage(body)
@@ -51,13 +54,13 @@ class SmsSender(
                 )
             }
             if (parts.size == 1) {
-                sm.sendTextMessage(address, null, body, sentIntents[0], deliveredIntents[0])
+                sm.sendTextMessage(dest, null, body, sentIntents[0], deliveredIntents[0])
             } else {
-                sm.sendMultipartTextMessage(address, null, parts, sentIntents, deliveredIntents)
+                sm.sendMultipartTextMessage(dest, null, parts, sentIntents, deliveredIntents)
             }
             SendResult.Queued(parts.size)
         } catch (t: Throwable) {
-            Log.e(TAG, "send failed", t)
+            Log.e(TAG, "send failed to=$dest", t)
             SendResult.Failed(t.message ?: "send failed")
         }
     }

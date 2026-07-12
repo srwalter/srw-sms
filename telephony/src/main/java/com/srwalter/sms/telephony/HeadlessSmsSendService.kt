@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.IBinder
 import android.util.Log
+import com.srwalter.sms.common.PhoneNormalize
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,12 +32,13 @@ class HeadlessSmsSendService : Service() {
             return START_NOT_STICKY
         }
         val uri: Uri? = intent.data
-        val address = uri?.schemeSpecificPart?.substringBefore('?')?.removePrefix("//").orEmpty()
+        val rawAddress = uri?.schemeSpecificPart?.substringBefore('?')?.removePrefix("//").orEmpty()
+        val address = PhoneNormalize.normalizeOutbound(rawAddress)
         val body = intent.getStringExtra(Intent.EXTRA_TEXT)
             ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
             ?: ""
-        if (address.isBlank() || body.isBlank()) {
-            Log.w(TAG, "missing address/body")
+        if (address == null || body.isBlank()) {
+            Log.w(TAG, "missing/invalid address or body raw=$rawAddress")
             stopSelf(startId)
             return START_NOT_STICKY
         }
