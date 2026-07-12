@@ -63,6 +63,7 @@ class RetrieveConfParser : MmsPduParser {
             subject = header.subject,
             transactionId = header.transactionId,
             parts = cleaned,
+            toAddresses = header.toAddresses,
         )
     }
 
@@ -73,6 +74,7 @@ class RetrieveConfParser : MmsPduParser {
         val subject: String?,
         val transactionId: String?,
         val bodyStart: Int,
+        val toAddresses: List<String> = emptyList(),
     )
 
     private fun parseMmsHeaders(bytes: ByteArray): HeaderResult {
@@ -81,6 +83,7 @@ class RetrieveConfParser : MmsPduParser {
         var from: String? = null
         var subject: String? = null
         var transactionId: String? = null
+        val toAddresses = ArrayList<String>()
         var bodyStart = -1
         var guard = 0
 
@@ -113,7 +116,14 @@ class RetrieveConfParser : MmsPduParser {
                     val (_, ni) = readLongInteger(bytes, i)
                     i = ni
                 }
-                FN_TO, FN_CC, FN_BCC, FN_MESSAGE_ID, FN_RESPONSE_TEXT -> {
+                FN_TO, FN_CC, FN_BCC -> {
+                    // Value-length form may use charset or address tokens (0x80/0xEA…);
+                    // readEncodedString skips a leading high byte then takes the text.
+                    val (s, ni) = readEncodedString(bytes, i)
+                    normalizeAddress(s)?.let { toAddresses += it }
+                    i = ni
+                }
+                FN_MESSAGE_ID, FN_RESPONSE_TEXT -> {
                     val (_, ni) = readEncodedString(bytes, i)
                     i = ni
                 }
@@ -131,7 +141,7 @@ class RetrieveConfParser : MmsPduParser {
                     i = skipContentTypeValue(bytes, i)
                     bodyStart = i
                     // done with headers
-                    return HeaderResult(from, subject, transactionId, bodyStart)
+                    return HeaderResult(from, subject, transactionId, bodyStart, toAddresses)
                 }
                 else -> {
                     if (i >= bytes.size) break
@@ -156,7 +166,7 @@ class RetrieveConfParser : MmsPduParser {
         if (from == null) {
             from = PHONE_RE.find(bytes.toString(Charset.forName("ISO-8859-1")))?.value
         }
-        return HeaderResult(from, subject, transactionId, bodyStart)
+        return HeaderResult(from, subject, transactionId, bodyStart, toAddresses)
     }
 
     private fun findMessageTypeOffset(bytes: ByteArray): Int {

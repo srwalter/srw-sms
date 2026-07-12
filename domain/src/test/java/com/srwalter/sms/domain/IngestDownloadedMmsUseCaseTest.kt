@@ -105,6 +105,7 @@ class IngestDownloadedMmsUseCaseTest {
                     timestampMs: Long,
                     subscriptionId: Int,
                     parts: List<AttachmentDraft>,
+                    recipients: List<String>,
                 ) = MmsProviderInsertResult(55L, 66L, listOf(1L, 2L), true)
 
                 override suspend fun insertOutbox(
@@ -231,10 +232,16 @@ class IngestDownloadedMmsUseCaseTest {
         override suspend fun listAllAttachmentLocalPaths() = emptyList<String>()
         override suspend fun listNeedingProviderSync() = emptyList<Message>()
         override suspend fun listPlaceholderMms() = emptyList<Message>()
+        override suspend fun listRecentOneToOneInboundMms(sinceEpochMs: Long) = emptyList<Message>()
         override suspend fun replaceMessageBodyAndAttachments(
             messageId: Long,
             body: String,
             attachments: List<AttachmentDraft>,
         ) = Unit
+        override suspend fun rethreadMessage(
+            messageId: Long,
+            recipients: List<String>,
+            providerThreadId: Long?,
+        ): Long? = null
     }
 }

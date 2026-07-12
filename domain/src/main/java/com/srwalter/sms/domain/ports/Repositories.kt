@@ -104,6 +104,9 @@ interface MessageRepository {
      */
     suspend fun listPlaceholderMms(): List<Message>
 
+    /** Inbound MMS on non-group threads (candidates for group re-thread). */
+    suspend fun listRecentOneToOneInboundMms(sinceEpochMs: Long): List<Message>
+
     /**
      * Replace body + attachments for a message (repair path after improved PDU parse).
      */
@@ -112,6 +115,16 @@ interface MessageRepository {
         body: String,
         attachments: List<com.srwalter.sms.model.AttachmentDraft>,
     )
+
+    /**
+     * Move a message onto the thread identified by [recipients] (group re-thread repair).
+     * @return new thread id
+     */
+    suspend fun rethreadMessage(
+        messageId: Long,
+        recipients: List<String>,
+        providerThreadId: Long? = null,
+    ): Long?
 }
 
 /**

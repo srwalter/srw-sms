@@ -133,6 +133,14 @@ interface MessageDao {
     )
     suspend fun listPlaceholderMms(): List<MessageEntity>
 
+    /** Inbound MMS still on a 1:1 thread (likely missing group recipients). */
+    @Query(
+        "SELECT m.* FROM messages m INNER JOIN threads t ON t.id = m.thread_id " +
+            "WHERE m.type = 'MMS' AND m.direction = 'IN' AND t.is_group = 0 " +
+            "AND m.timestamp >= :sinceEpochMs ORDER BY m.timestamp DESC",
+    )
+    suspend fun listRecentOneToOneInboundMms(sinceEpochMs: Long): List<MessageEntity>
+
     @Query("UPDATE messages SET thread_id = :newThreadId WHERE thread_id = :oldThreadId")
     suspend fun reassignThread(oldThreadId: Long, newThreadId: Long)
 }

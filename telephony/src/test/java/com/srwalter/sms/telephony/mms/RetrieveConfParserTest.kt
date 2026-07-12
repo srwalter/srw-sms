@@ -43,6 +43,11 @@ class RetrieveConfParserTest {
                 it.contentType.contains("smil") && it.data.size < 40
             },
         )
+        // Group roster: two To recipients on the captured PDU
+        assertTrue(
+            "expected To addresses for group thread, got ${parsed.toAddresses}",
+            parsed.toAddresses.size >= 2,
+        )
     }
 
     @Test

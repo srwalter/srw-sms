@@ -95,16 +95,26 @@ class MessageRepositoryImpl(
             }
             if (isEmpty()) append("MMS")
         }
-        val addressKey = PhoneNormalize.normalizedAddressKey(listOf(msg.address))
+        val peers = msg.recipients.ifEmpty { listOf(msg.address) }
+            .map { PhoneNormalize.normalize(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val addressKey = PhoneNormalize.normalizedAddressKey(peers)
+        val display = if (peers.size > 1) {
+            peers.joinToString(", ")
+        } else {
+            msg.address
+        }
         val threadId = ensureThread(
             addressKey = addressKey,
             address = msg.address,
             providerThreadId = msg.providerThreadId,
-            displayName = msg.address,
+            displayName = display,
             direction = Direction.IN,
             body = snippet,
             timestamp = msg.timestamp,
             isSpam = msg.isSpam,
+            recipients = peers,
         )
 
         val entity = MessageEntity(
@@ -692,6 +702,9 @@ class MessageRepositoryImpl(
     override suspend fun listPlaceholderMms(): List<Message> =
         messages.listPlaceholderMms().map { it.toModel() }
 
+    override suspend fun listRecentOneToOneInboundMms(sinceEpochMs: Long): List<Message> =
+        messages.listRecentOneToOneInboundMms(sinceEpochMs).map { it.toModel() }
+
     override suspend fun replaceMessageBodyAndAttachments(
         messageId: Long,
         body: String,
@@ -722,6 +735,59 @@ class MessageRepositoryImpl(
         }
         messages.update(msg.copy(body = body.ifBlank { msg.body }))
         recomputeThreadFolder(msg.thread_id)
+    }
+
+    override suspend fun rethreadMessage(
+        messageId: Long,
+        recipients: List<String>,
+        providerThreadId: Long?,
+    ): Long? {
+        val msg = messages.getById(messageId) ?: return null
+        val peers = recipients
+            .map { PhoneNormalize.normalize(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (peers.isEmpty()) return msg.thread_id
+        val addressKey = PhoneNormalize.normalizedAddressKey(peers)
+        // Prefer an already-open conversation with this exact roster (group reply target).
+        val existing = threads.getByAddressKey(addressKey)
+            ?: providerThreadId?.let { threads.getByProviderThreadId(it) }
+        val display = if (peers.size > 1) peers.joinToString(", ") else peers.first()
+        val oldThreadId = msg.thread_id
+        val newThreadId = if (existing != null) {
+            ensureThread(
+                addressKey = existing.normalized_address_key,
+                address = peers.first(),
+                providerThreadId = providerThreadId ?: existing.provider_thread_id,
+                displayName = existing.display_name.ifBlank { display },
+                direction = Direction.IN,
+                body = msg.body,
+                timestamp = msg.timestamp,
+                isSpam = msg.is_spam,
+                recipients = peers,
+            )
+        } else {
+            ensureThread(
+                addressKey = addressKey,
+                address = peers.first(),
+                providerThreadId = providerThreadId,
+                displayName = display,
+                direction = Direction.IN,
+                body = msg.body,
+                timestamp = msg.timestamp,
+                isSpam = msg.is_spam,
+                recipients = peers,
+            )
+        }
+        if (newThreadId == oldThreadId) return oldThreadId
+        messages.update(msg.copy(thread_id = newThreadId))
+        recomputeThreadFolder(oldThreadId)
+        recomputeThreadFolder(newThreadId)
+        // Drop empty orphan thread
+        if (messages.listForThread(oldThreadId).isEmpty()) {
+            threads.delete(oldThreadId)
+        }
+        return newThreadId
     }
 
     private suspend fun ensureThread(

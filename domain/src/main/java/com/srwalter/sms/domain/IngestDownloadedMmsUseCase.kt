@@ -37,6 +37,8 @@ class IngestDownloadedMmsUseCase(
     private val spamClassifier: SpamClassifier,
     private val notifier: Notifier,
     private val ackSender: MmsAckSender,
+    /** Device line numbers used to exclude self from group thread keys. */
+    private val selfNumbers: () -> Set<String> = { emptySet() },
 ) {
     suspend fun ingest(pendingId: Long, localPath: String? = null, pduBytes: ByteArray? = null): IngestMmsMessageResult {
         val pending = pendingRepository.getById(pendingId)
@@ -83,6 +85,12 @@ class IngestDownloadedMmsUseCase(
         val from = cleanAddress(parsed.fromAddress)
             ?: cleanAddress(pending.fromAddress)
             ?: "unknown"
+        val toAddrs = parsed.toAddresses.mapNotNull { cleanAddress(it) }
+        val peers = GroupParticipants.remoteParticipants(
+            from = from,
+            toAddresses = toAddrs,
+            selfNumbers = selfNumbers(),
+        )
         val subject = parsed.subject?.takeIf { it.isNotBlank() } ?: pending.subject
         val usableParts = parsed.parts.filterNot { isJunkDisplayPart(it.contentType, it.data) }
         val textBody = buildTextBody(usableParts.map { it.contentType to it.data })
@@ -108,6 +116,7 @@ class IngestDownloadedMmsUseCase(
             timestampMs = pending.receivedAtEpochMs,
             subscriptionId = pending.subscriptionId,
             parts = providerParts.ifEmpty { attachmentDrafts },
+            recipients = peers,
         )
 
         // Merge provider part ids when available
@@ -142,6 +151,7 @@ class IngestDownloadedMmsUseCase(
             spamMatchedRuleId = match?.ruleId,
             needsProviderSync = !provider.success,
             attachments = partsWithIds,
+            recipients = peers,
         )
 
         val message = messageRepository.upsertInboundMms(draft)

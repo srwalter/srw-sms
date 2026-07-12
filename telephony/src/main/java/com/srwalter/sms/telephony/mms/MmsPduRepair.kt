@@ -3,14 +3,17 @@ package com.srwalter.sms.telephony.mms
 import android.content.Context
 import android.util.Log
 import com.srwalter.sms.common.PhoneNormalize
+import com.srwalter.sms.domain.GroupParticipants
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.MmsPartFileWriter
 import com.srwalter.sms.domain.ports.MmsPduParser
+import com.srwalter.sms.telephony.SelfPhoneNumbers
 import java.io.File
 
 /**
  * Re-parse saved RetrieveConf PDUs and patch Room messages stuck on placeholders
- * like "(attachment)" after a bad part extract.
+ * like "(attachment)" after a bad part extract. Also re-threads group MMS that
+ * landed on a 1:1 sender thread.
  */
 class MmsPduRepair(
     private val context: Context,
@@ -113,6 +116,7 @@ class MmsPduRepair(
             }
 
             messageRepository.replaceMessageBodyAndAttachments(target.id, finalBody, drafts)
+            rethreadMessageToGroup(target.id, parsed.fromAddress, parsed.toAddresses)
             usedMessageIds += target.id
             repaired++
             Log.i(
@@ -120,7 +124,46 @@ class MmsPduRepair(
                 "repaired message=${target.id} body='${finalBody.take(40)}' parts=${drafts.size} pdu=${pduFile.parentFile?.name}",
             )
         }
+        // Second pass: re-thread any remaining messages that still have a matching PDU
+        // even if body was already fixed (e.g. previous repair without group keying).
+        rethreadFromPdus(pduFiles)
         return repaired
+    }
+
+    private suspend fun rethreadFromPdus(pduFiles: List<File>) {
+        val since = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+        val oneToOne = messageRepository.listRecentOneToOneInboundMms(since)
+        if (oneToOne.isEmpty()) {
+            Log.i(TAG, "no 1:1 inbound MMS to rethread")
+            return
+        }
+        for (pduFile in pduFiles) {
+            val bytes = runCatching { pduFile.readBytes() }.getOrNull() ?: continue
+            val parsed = runCatching { pduParser.parseRetrieveConf(bytes) }.getOrNull() ?: continue
+            val fromKey = parsed.fromAddress?.let { PhoneNormalize.normalize(it) } ?: continue
+            val pduTime = pduFile.lastModified()
+            for (msg in oneToOne) {
+                if (!PhoneNormalize.sameAddress(msg.senderAddress, fromKey)) continue
+                if (kotlin.math.abs(msg.timestamp - pduTime) > MATCH_WINDOW_MS) continue
+                rethreadMessageToGroup(msg.id, parsed.fromAddress, parsed.toAddresses)
+            }
+        }
+    }
+
+    private suspend fun rethreadMessageToGroup(
+        messageId: Long,
+        from: String?,
+        toAddresses: List<String>,
+    ) {
+        val self = SelfPhoneNumbers.collect(context)
+        val sets = GroupParticipants.peerSetCandidates(from, toAddresses, self)
+        for (peers in sets) {
+            if (peers.size < 2) continue
+            val newId = messageRepository.rethreadMessage(messageId, peers)
+            Log.i(TAG, "rethread message=$messageId -> thread=$newId peers=$peers")
+            // Stop after first successful move onto a multi-peer key
+            if (newId != null) return
+        }
     }
 
     private fun isJunk(contentType: String, data: ByteArray): Boolean {

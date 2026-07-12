@@ -183,6 +183,7 @@ object TelephonyModule {
     @Provides
     @Singleton
     fun provideIngestDownloadedMmsUseCase(
+        @ApplicationContext context: Context,
         pendingRepository: MmsPendingRepository,
         messageRepository: MessageRepository,
         pduParser: MmsPduParser,
@@ -206,8 +207,9 @@ object TelephonyModule {
                 timestampMs: Long,
                 subscriptionId: Int,
                 parts: List<com.srwalter.sms.model.AttachmentDraft>,
+                recipients: List<String>,
             ) = telephonyMmsWriter.insertInbox(
-                address, subject, body, timestampMs, subscriptionId, parts,
+                address, subject, body, timestampMs, subscriptionId, parts, recipients,
             ).also { result ->
                 result.providerMmsId?.let { gates.logSelfWrite("content://mms/inbox", it, "INSERT") }
             }
@@ -216,6 +218,7 @@ object TelephonyModule {
         spamClassifier = spamClassifier,
         notifier = notifier,
         ackSender = ackSender,
+        selfNumbers = { com.srwalter.sms.telephony.SelfPhoneNumbers.collect(context) },
     )
 
     @Provides

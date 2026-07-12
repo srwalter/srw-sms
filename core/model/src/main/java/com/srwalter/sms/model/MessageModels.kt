@@ -114,6 +114,11 @@ data class InboundMmsDraft(
     val spamMatchedRuleId: Long? = null,
     val needsProviderSync: Boolean = false,
     val attachments: List<AttachmentDraft> = emptyList(),
+    /**
+     * All remote participants for threading (sender + other recipients, self excluded).
+     * Size > 1 ⇒ group conversation key.
+     */
+    val recipients: List<String> = emptyList(),
 )
 
 data class AttachmentDraft(

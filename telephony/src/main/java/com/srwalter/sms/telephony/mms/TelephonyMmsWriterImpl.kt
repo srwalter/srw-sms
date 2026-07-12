@@ -100,10 +100,16 @@ class TelephonyMmsWriterImpl(
         timestampMs: Long,
         subscriptionId: Int,
         parts: List<AttachmentDraft>,
+        recipients: List<String>,
     ): MmsProviderInsertResult = withContext(Dispatchers.IO) {
         try {
+            val threadPeers = recipients.ifEmpty { listOf(address) }.filter { it.isNotBlank() }
             val threadId = try {
-                Telephony.Threads.getOrCreateThreadId(context, address)
+                if (threadPeers.size == 1) {
+                    Telephony.Threads.getOrCreateThreadId(context, threadPeers.first())
+                } else {
+                    Telephony.Threads.getOrCreateThreadId(context, HashSet(threadPeers))
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "getOrCreateThreadId failed", t)
                 null
@@ -153,7 +159,10 @@ class TelephonyMmsWriterImpl(
 
             // From address
             insertAddr(mmsId, address, TYPE_FROM)
-            // Optional self as To for thread completeness is skipped
+            // Other recipients as To (group roster)
+            threadPeers.filter { !it.equals(address, ignoreCase = true) }.forEach { peer ->
+                insertAddr(mmsId, peer, TYPE_TO)
+            }
 
             val partIds = mutableListOf<Long>()
             // text body part first when present

@@ -218,9 +218,17 @@ private class FakeMessageRepo : MessageRepository {
 
     override suspend fun listPlaceholderMms(): List<Message> = emptyList()
 
+    override suspend fun listRecentOneToOneInboundMms(sinceEpochMs: Long): List<Message> = emptyList()
+
     override suspend fun replaceMessageBodyAndAttachments(
         messageId: Long,
         body: String,
         attachments: List<com.srwalter.sms.model.AttachmentDraft>,
     ) = Unit
+
+    override suspend fun rethreadMessage(
+        messageId: Long,
+        recipients: List<String>,
+        providerThreadId: Long?,
+    ): Long? = null
 }

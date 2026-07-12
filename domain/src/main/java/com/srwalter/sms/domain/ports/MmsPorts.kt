@@ -54,6 +54,8 @@ data class ParsedRetrieveConf(
     val subject: String?,
     val transactionId: String?,
     val parts: List<ParsedMmsPart>,
+    /** To/Cc/Bcc addresses from PDU headers (may include self). */
+    val toAddresses: List<String> = emptyList(),
 )
 
 interface MmsPduParser {
@@ -76,6 +78,8 @@ interface TelephonyMmsWriter {
         timestampMs: Long,
         subscriptionId: Int,
         parts: List<AttachmentDraft>,
+        /** Remote participants for group thread id (sender + others, no self). */
+        recipients: List<String> = emptyList(),
     ): MmsProviderInsertResult
 
     suspend fun insertOutbox(
