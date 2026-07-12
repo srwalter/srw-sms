@@ -725,10 +725,18 @@ fun ThreadDetailScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         val listState = rememberLazyListState()
-        // Open (and stay) at the newest message
-        LaunchedEffect(messages.size, messages.lastOrNull()?.id) {
-            if (messages.isNotEmpty()) {
-                listState.scrollToItem(messages.lastIndex)
+        val contentMessages = remember(messages) {
+            messages.filter { !it.isReaction }
+        }
+        val reactionsByTarget = remember(messages) {
+            messages
+                .filter { it.isReaction && it.reactionToMessageId != null }
+                .groupBy { it.reactionToMessageId!! }
+        }
+        // Open (and stay) at the newest content message
+        LaunchedEffect(contentMessages.size, contentMessages.lastOrNull()?.id) {
+            if (contentMessages.isNotEmpty()) {
+                listState.scrollToItem(contentMessages.lastIndex)
             }
         }
         LazyColumn(
@@ -739,10 +747,11 @@ fun ThreadDetailScreen(
                 .testTag("thread_messages"),
             reverseLayout = false,
         ) {
-            items(messages, key = { it.id }) { m ->
+            items(contentMessages, key = { it.id }) { m ->
                 MessageBubble(
                     message = m,
                     attachments = attachmentsByMessage[m.id].orEmpty(),
+                    reactions = reactionsByTarget[m.id].orEmpty(),
                 )
             }
         }
@@ -837,6 +846,7 @@ fun ReplyBar(
 fun MessageBubble(
     message: Message,
     attachments: List<Attachment> = emptyList(),
+    reactions: List<Message> = emptyList(),
 ) {
     val context = LocalContext.current
     val smilPresentation = remember(attachments) {
@@ -918,6 +928,29 @@ fun MessageBubble(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.testTag("mms_media_unavailable"),
             )
+        }
+        if (reactions.isNotEmpty()) {
+            val label = reactions
+                .mapNotNull { it.reactionEmoji }
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .joinToString("  ") { (emoji, count) ->
+                    if (count > 1) "$emoji×$count" else emoji
+                }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .testTag("message_reactions_${message.id}"),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
         }
         if (message.isSpam) {
             Text("spam", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)

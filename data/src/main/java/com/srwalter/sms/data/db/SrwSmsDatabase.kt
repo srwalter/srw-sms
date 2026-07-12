@@ -20,7 +20,7 @@ import androidx.room.RoomDatabase
         MmsPendingEntity::class,
         AppMetaEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class SrwSmsDatabase : RoomDatabase() {

@@ -94,6 +94,9 @@ data class MessageEntity(
     val spam_matched_rule_id: Long? = null,
     val is_spam: Boolean = false,
     val needs_provider_sync: Boolean = false,
+    /** Reaction glyph when this row is a reaction message (not shown as its own bubble). */
+    val reaction_emoji: String? = null,
+    val reaction_to_message_id: Long? = null,
 )
 
 @Entity(

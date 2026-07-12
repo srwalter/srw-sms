@@ -65,7 +65,12 @@ data class Message(
     val spamMatchedRuleId: Long? = null,
     val isSpam: Boolean = false,
     val needsProviderSync: Boolean = false,
-)
+    /** When set, this row is a reaction attached to [reactionToMessageId], not a normal bubble. */
+    val reactionEmoji: String? = null,
+    val reactionToMessageId: Long? = null,
+) {
+    val isReaction: Boolean get() = !reactionEmoji.isNullOrBlank()
+}
 
 data class ThreadSummary(
     val id: Long,

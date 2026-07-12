@@ -12,6 +12,7 @@ import com.srwalter.sms.data.db.SrwSmsDatabase
 import com.srwalter.sms.data.db.ThreadEntity
 import com.srwalter.sms.data.db.ThreadParticipantEntity
 import com.srwalter.sms.domain.FolderRouter
+import com.srwalter.sms.domain.ReactionParser
 import com.srwalter.sms.domain.ports.HistoryImportRow
 import com.srwalter.sms.domain.ports.HistoryMmsImportRow
 import com.srwalter.sms.domain.ports.MessageRepository
@@ -47,6 +48,9 @@ class MessageRepositoryImpl(
         val existing = messages.findByIdempotencyKey(msg.idempotencyKey)
         if (existing != null) return existing.toModel()
 
+        val reaction = ReactionParser.parse(msg.body)
+        val snippet = reaction?.let { "Reacted ${it.emoji}" } ?: msg.body
+
         val addressKey = PhoneNormalize.normalizedAddressKey(listOf(msg.address))
         val threadId = ensureThread(
             addressKey = addressKey,
@@ -54,10 +58,13 @@ class MessageRepositoryImpl(
             providerThreadId = msg.providerThreadId,
             displayName = msg.address,
             direction = Direction.IN,
-            body = msg.body,
+            body = snippet,
             timestamp = msg.timestamp,
-            isSpam = msg.isSpam,
+            isSpam = msg.isSpam && reaction == null,
         )
+        clearArchiveOverride(threadId)
+
+        val targetId = reaction?.let { findReactionTarget(threadId, it.targetBody) }
 
         val entity = MessageEntity(
             thread_id = threadId,
@@ -71,9 +78,11 @@ class MessageRepositoryImpl(
             subscription_id = msg.subscriptionId,
             status = MessageStatus.RECEIVED.name,
             read = false,
-            is_spam = msg.isSpam,
-            spam_matched_rule_id = msg.spamMatchedRuleId,
+            is_spam = msg.isSpam && reaction == null,
+            spam_matched_rule_id = if (reaction == null) msg.spamMatchedRuleId else null,
             needs_provider_sync = msg.needsProviderSync,
+            reaction_emoji = reaction?.emoji,
+            reaction_to_message_id = targetId,
         )
         val id = messages.insert(entity)
         recomputeThreadFolder(threadId)
@@ -116,6 +125,7 @@ class MessageRepositoryImpl(
             isSpam = msg.isSpam,
             recipients = peers,
         )
+        clearArchiveOverride(threadId)
 
         val entity = MessageEntity(
             thread_id = threadId,
@@ -396,6 +406,36 @@ class MessageRepositoryImpl(
         }
     }
 
+    /** New inbound traffic brings an archived conversation back to Inbox/Contacts/Spam. */
+    private suspend fun clearArchiveOverride(threadId: Long) {
+        val t = threads.getById(threadId) ?: return
+        if (t.folder_override == Folder.ARCHIVE.name) {
+            threads.update(t.copy(folder_override = null))
+        }
+    }
+
+    /**
+     * Best match for a reaction target: exact body, else contains, newest non-reaction first.
+     */
+    private suspend fun findReactionTarget(threadId: Long, targetBody: String): Long? {
+        val needle = targetBody.trim()
+        if (needle.isEmpty()) return null
+        val candidates = messages.listForThread(threadId)
+            .filter { it.reaction_emoji == null }
+            .sortedByDescending { it.timestamp }
+        candidates.firstOrNull { it.body.trim() == needle }?.id?.let { return it }
+        candidates.firstOrNull {
+            it.body.contains(needle, ignoreCase = false) ||
+                needle.contains(it.body.trim()) && it.body.trim().length >= 3
+        }?.id?.let { return it }
+        // Soft match: ignore quotes/whitespace differences
+        val compact = needle.replace(Regex("\\s+"), " ")
+        return candidates.firstOrNull {
+            it.body.trim().replace(Regex("\\s+"), " ")
+                .equals(compact, ignoreCase = true)
+        }?.id
+    }
+
     override suspend fun setThreadCustomTitle(threadId: Long, title: String?) {
         val t = threads.getById(threadId) ?: return
         val cleaned = title?.trim()?.takeIf { it.isNotEmpty() }
@@ -433,11 +473,23 @@ class MessageRepositoryImpl(
         val folder = FolderRouter.recomputeThreadFolder(override, parts, msgs)
         val latest = msgs.maxByOrNull { it.timestamp }
         val lastInbound = msgs.filter { it.direction == Direction.IN }.maxByOrNull { it.timestamp }
-        val unread = msgs.count { it.direction == Direction.IN && !it.read }
+        val unread = msgs.count {
+            it.direction == Direction.IN && !it.read && !it.isReaction
+        }
+        val latestForSnippet = msgs
+            .filter { !it.isReaction }
+            .maxByOrNull { it.timestamp }
+            ?: latest
+        val snippetText = when {
+            latestForSnippet == null -> t.snippet
+            latest?.isReaction == true && latest.reactionEmoji != null ->
+                "Reacted ${latest.reactionEmoji}"
+            else -> latestForSnippet.body.take(120)
+        }
         threads.update(
             t.copy(
                 folder = folder.name,
-                snippet = latest?.body?.take(120).orEmpty(),
+                snippet = snippetText,
                 last_message_timestamp = latest?.timestamp ?: t.last_message_timestamp,
                 last_inbound_timestamp = lastInbound?.timestamp ?: t.last_inbound_timestamp,
                 unread_count = unread,
@@ -641,12 +693,33 @@ class MessageRepositoryImpl(
                 messages.insertAllIgnore(chunk)
             }
 
-            // 5) One folder recompute per affected thread (not per message)
+            // 5) Attach imported reaction SMS to their targets
+            for (threadId in touchedThreadIds) {
+                linkReactionsInThread(threadId)
+            }
+
+            // 6) One folder recompute per affected thread (not per message)
             for (threadId in touchedThreadIds) {
                 recomputeThreadFolder(threadId)
             }
 
             toInsert.size
+        }
+    }
+
+    private suspend fun linkReactionsInThread(threadId: Long) {
+        val all = messages.listForThread(threadId)
+        for (m in all) {
+            if (m.reaction_emoji != null) continue
+            val parsed = ReactionParser.parse(m.body) ?: continue
+            val targetId = findReactionTarget(threadId, parsed.targetBody) ?: continue
+            if (targetId == m.id) continue
+            messages.update(
+                m.copy(
+                    reaction_emoji = parsed.emoji,
+                    reaction_to_message_id = targetId,
+                ),
+            )
         }
     }
 

@@ -53,6 +53,8 @@ fun MessageEntity.toModel(): Message = Message(
     spamMatchedRuleId = spam_matched_rule_id,
     isSpam = is_spam,
     needsProviderSync = needs_provider_sync,
+    reactionEmoji = reaction_emoji,
+    reactionToMessageId = reaction_to_message_id,
 )
 
 fun ThreadParticipantEntity.toModel(): Participant = Participant(

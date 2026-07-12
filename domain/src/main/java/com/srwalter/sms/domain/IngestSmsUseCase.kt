@@ -4,6 +4,7 @@ import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.Notifier
 import com.srwalter.sms.domain.ports.TelephonySmsWriter
+import com.srwalter.sms.model.Direction
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.InboundMessageDraft
 import com.srwalter.sms.model.Message
@@ -108,7 +109,17 @@ class IngestSmsUseCase(
                 folder = if (match != null) Folder.SPAM else Folder.INBOX,
             )
         val folder = thread.folder
-        notifier.onNewMessage(thread, message, folder)
+        // Reactions: only notify when they target a message we sent (OUT).
+        val shouldNotify = if (message.isReaction) {
+            val targetId = message.reactionToMessageId
+            targetId != null &&
+                messageRepository.getMessage(targetId)?.direction == Direction.OUT
+        } else {
+            true
+        }
+        if (shouldNotify) {
+            notifier.onNewMessage(thread, message, folder)
+        }
         return IngestResult(message, thread, folder, duplicate = false)
     }
 
