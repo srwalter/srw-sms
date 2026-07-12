@@ -304,14 +304,6 @@ fun FolderShell(
                         onDismissRequest = { menuExpanded = false },
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Import history") },
-                            onClick = {
-                                menuExpanded = false
-                                viewModel.openImportDialog()
-                            },
-                            modifier = Modifier.testTag("import_history"),
-                        )
-                        DropdownMenuItem(
                             text = {
                                 val n = folderUnread[Folder.ARCHIVE] ?: 0
                                 Text(if (n > 0) "Archive ($n unread)" else "Archive")
@@ -331,14 +323,6 @@ fun FolderShell(
                             modifier = Modifier.testTag("menu_notifications"),
                         )
                         DropdownMenuItem(
-                            text = { Text("MMS") },
-                            onClick = {
-                                menuExpanded = false
-                                onMms()
-                            },
-                            modifier = Modifier.testTag("menu_mms"),
-                        )
-                        DropdownMenuItem(
                             text = { Text("Spam rules") },
                             onClick = {
                                 menuExpanded = false
@@ -347,12 +331,28 @@ fun FolderShell(
                             modifier = Modifier.testTag("menu_spam_rules"),
                         )
                         DropdownMenuItem(
+                            text = { Text("MMS") },
+                            onClick = {
+                                menuExpanded = false
+                                onMms()
+                            },
+                            modifier = Modifier.testTag("menu_mms"),
+                        )
+                        DropdownMenuItem(
                             text = { Text("Diagnostics") },
                             onClick = {
                                 menuExpanded = false
                                 onDiagnostics()
                             },
                             modifier = Modifier.testTag("menu_diagnostics"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Import history") },
+                            onClick = {
+                                menuExpanded = false
+                                viewModel.openImportDialog()
+                            },
+                            modifier = Modifier.testTag("import_history"),
                         )
                     }
                 },
