@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +42,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -103,6 +107,12 @@ fun SrwSmsAppNav(
     modifier: Modifier = Modifier,
     viewModel: MessagingViewModel = hiltViewModel(),
 ) {
+    val threadsReady by viewModel.threadsReady.collectAsState()
+    if (!threadsReady) {
+        AppLoadingSplash(modifier = modifier)
+        return
+    }
+
     val nav = rememberNavController()
     LaunchedEffect(initialThreadId) {
         val id = initialThreadId
@@ -172,6 +182,48 @@ composable("notification_settings") {
             MmsPendingScreen(
                 viewModel = viewModel,
                 onBack = { nav.popBackStack() },
+            )
+        }
+    }
+}
+
+@Composable
+fun AppLoadingSplash(modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("app_loading_splash"),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = "srw-sms",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            CircularProgressIndicator(
+                modifier = Modifier
+                    .padding(top = 28.dp)
+                    .size(40.dp)
+                    .testTag("app_loading_progress"),
+            )
+            Text(
+                text = "Loading conversations…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 16.dp),
+            )
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .padding(top = 24.dp)
+                    .width(200.dp),
             )
         }
     }
@@ -549,6 +601,7 @@ fun ThreadDetailScreen(
     var showRename by remember(threadId) { mutableStateOf(false) }
     var renameDraft by remember(threadId) { mutableStateOf("") }
     var menuExpanded by remember(threadId) { mutableStateOf(false) }
+    var expandedReactionMessageId by remember(threadId) { mutableStateOf<Long?>(null) }
     val pendingAttachments = remember(threadId) { mutableStateListOf<Pair<String, String>>() }
     val segments = viewModel.segmentCount(replyText)
     val sendFeedback by viewModel.sendFeedback.collectAsState()
@@ -757,6 +810,10 @@ fun ThreadDetailScreen(
                     message = m,
                     attachments = attachmentsByMessage[m.id].orEmpty(),
                     reactions = reactionsByTarget[m.id].orEmpty(),
+                    reactionDetailOpen = expandedReactionMessageId == m.id,
+                    onToggleReactionDetail = {
+                        expandedReactionMessageId = if (expandedReactionMessageId == m.id) null else m.id
+                    },
                 )
             }
         }
@@ -852,6 +909,8 @@ fun MessageBubble(
     message: Message,
     attachments: List<Attachment> = emptyList(),
     reactions: List<Message> = emptyList(),
+    reactionDetailOpen: Boolean = false,
+    onToggleReactionDetail: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val smilPresentation = remember(attachments) {
@@ -948,6 +1007,7 @@ fun MessageBubble(
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 modifier = Modifier
                     .padding(top = 6.dp)
+                    .clickable(onClick = onToggleReactionDetail)
                     .testTag("message_reactions_${message.id}"),
             ) {
                 Text(
@@ -956,12 +1016,64 @@ fun MessageBubble(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
+            // Expanded reaction detail panel — who sent what
+            if (reactionDetailOpen && reactions.isNotEmpty()) {
+                val grouped = reactions
+                    .filterNotNull()
+                    .mapNotNull { msg ->
+                        msg.reactionEmoji?.let { emoji ->
+                            val name = if (msg.direction.name == "OUT") "You" else msg.senderAddress
+                            ReactionSenderEntry(name, emoji, msg.timestamp)
+                        }
+                    }
+                    .sortedByDescending { it.timestamp }
+                    .groupBy { it.emoji }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    tonalElevation = 1.dp,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, start = 6.dp, end = 6.dp)
+                        .testTag("message_reaction_detail_${message.id}"),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        grouped.entries.forEachIndexed { idx, (emoji, senders) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "$emoji ",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    text = senders.joinToString(", ") { it.displayName },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (idx < grouped.entries.size - 1) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
         if (message.isSpam) {
             Text("spam", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
+
+/** Entry for a single reaction sender used in the expanded detail panel. */
+private data class ReactionSenderEntry(
+    val displayName: String,
+    val emoji: String,
+    val timestamp: Long,
+)
 
 private fun formatMessageTimestamp(epochMs: Long): String {
     if (epochMs <= 0L) return ""
