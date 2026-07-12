@@ -2,6 +2,7 @@ package com.srwalter.sms.ui
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,6 +31,9 @@ fun DiagnosticsScreen(
     onRequestDefaultSms: () -> Unit,
     onRequestPermissions: () -> Unit,
     onBack: () -> Unit,
+    onScanReactions: () -> Unit = {},
+    reactionScanResult: String? = null,
+    reactionScanBusy: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Scaffold(
@@ -70,14 +74,48 @@ fun DiagnosticsScreen(
                 modifier = Modifier.padding(top = 16.dp),
             )
             Text("Last import batch: ${snapshot.lastImportCount} messages")
-Text(
+
+            Text(
+                text = "Reactions",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(top = 24.dp),
+            )
+            Text(
+                text = "Scan existing messages for reaction SMS (Liked/Loved/Reacted …) " +
+                    "and attach emojis to the original bubbles. " +
+                    "v6→v7 migration does this once automatically; re-run only if needed.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Button(
+                onClick = onScanReactions,
+                enabled = !reactionScanBusy,
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .fillMaxWidth()
+                    .testTag("diag_scan_reactions"),
+            ) {
+                Text(if (reactionScanBusy) "Scanning…" else "Scan for reactions")
+            }
+            reactionScanResult?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .testTag("diag_scan_reactions_result"),
+                )
+            }
+
+            Text(
                 text = "Privacy: network access is used only to transfer MMS through your " +
                     "mobile carrier when MMS is enabled. No analytics or message upload.",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 16.dp),
             )
             Text(
-                text = "MMS: notification ingest (PR12). Download/send arrives in later PRs.",
+                text = "MMS: notification, download, send, import, and SMIL presentation are active.",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 8.dp),
             )

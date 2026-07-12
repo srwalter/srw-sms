@@ -109,11 +109,6 @@ class MainActivity : ComponentActivity() {
                 }
                 android.util.Log.i("MainActivity", "contact refresh updated $n threads")
             }
-            // Idempotent: mark reaction SMS that predate columns / missed migration backfill
-            runCatching {
-                val n = messageRepository.backfillReactionsFromBodies()
-                if (n > 0) android.util.Log.i("MainActivity", "reaction backfill marked $n messages")
-            }
             // PR16: opportunistic reconcile + orphan GC
             runCatching { ReconcileWorker.enqueue(this@MainActivity) }
         }

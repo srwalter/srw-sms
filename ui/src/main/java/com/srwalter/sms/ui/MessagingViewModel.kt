@@ -533,6 +533,33 @@ class MessagingViewModel @Inject constructor(
         lastImportCount = importProgress.value.imported,
     )
 
+    private val _reactionScanBusy = MutableStateFlow(false)
+    val reactionScanBusy: StateFlow<Boolean> = _reactionScanBusy.asStateFlow()
+
+    private val _reactionScanResult = MutableStateFlow<String?>(null)
+    val reactionScanResult: StateFlow<String?> = _reactionScanResult.asStateFlow()
+
+    /** Explicit user action: scan stored message bodies for reaction SMS. */
+    fun scanReactionsFromBodies() {
+        if (_reactionScanBusy.value) return
+        viewModelScope.launch {
+            _reactionScanBusy.value = true
+            _reactionScanResult.value = null
+            try {
+                val n = messageRepository.backfillReactionsFromBodies()
+                _reactionScanResult.value = if (n == 0) {
+                    "No new reactions found"
+                } else {
+                    "Marked $n message(s) as reactions"
+                }
+            } catch (t: Throwable) {
+                _reactionScanResult.value = "Scan failed: ${t.message ?: "error"}"
+            } finally {
+                _reactionScanBusy.value = false
+            }
+        }
+    }
+
     fun updateNotificationConfig(config: FolderNotificationConfig) {
         viewModelScope.launch {
             notificationPrefsRepository.saveFolder(config)

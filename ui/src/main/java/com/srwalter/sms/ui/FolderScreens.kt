@@ -150,11 +150,16 @@ onSpamSettings = { nav.navigate("spam_rules") },
             SpamRulesScreen(viewModel = viewModel, onBack = { nav.popBackStack() })
         }
 composable("diagnostics") {
+            val reactionScanResult by viewModel.reactionScanResult.collectAsState()
+            val reactionScanBusy by viewModel.reactionScanBusy.collectAsState()
             DiagnosticsScreen(
                 snapshot = viewModel.diagnosticsSnapshot(),
                 onRequestDefaultSms = onRequestDefaultSms,
                 onRequestPermissions = onRequestPermissions,
                 onBack = { nav.popBackStack() },
+                onScanReactions = viewModel::scanReactionsFromBodies,
+                reactionScanResult = reactionScanResult,
+                reactionScanBusy = reactionScanBusy,
             )
         }
 composable("notification_settings") {
