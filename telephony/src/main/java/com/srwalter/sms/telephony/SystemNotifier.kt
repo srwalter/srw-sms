@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import com.srwalter.sms.domain.NotificationPolicyEngine
 import com.srwalter.sms.domain.ports.Notifier
 import com.srwalter.sms.model.Folder
@@ -117,6 +118,10 @@ class SystemNotifier(
                 )
             }
 
+            // Quick-action buttons: Mark as Read + Reply
+            builder.addAction(buildMarkReadAction(thread.id))
+            builder.addAction(buildReplyAction(context, thread.id))
+
             nm.notify(notifId(thread.id), builder.build())
         } else if (decision.updateSummary) {
             val summary = NotificationCompat.Builder(context, CHANNEL_SUMMARY)
@@ -150,6 +155,48 @@ ch(CHANNEL_CONTACTS, "Contacts", NotificationManager.IMPORTANCE_HIGH)
         ch(CHANNEL_SUMMARY, "Inbox summary", NotificationManager.IMPORTANCE_LOW)
     }
 
+    /** Build the "Mark as Read" action button. */
+    private fun buildMarkReadAction(threadId: Long): NotificationCompat.Action {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_MARK_READ
+            putExtra(EXTRA_THREAD_ID, threadId)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            (threadId * 31 + 1).toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_save,
+            "Mark read",
+            pi,
+        ).build()
+    }
+
+    /** Build the "Reply" action with RemoteInput for inline text entry. */
+    private fun buildReplyAction(ctx: Context, threadId: Long): NotificationCompat.Action {
+        val remoteInput = RemoteInput.Builder(EXTRA_REPLY_TEXT).run {
+            setLabel("Reply")
+            build()
+        }
+        val intent = Intent(ctx, NotificationActionReceiver::class.java).apply {
+            action = ACTION_REPLY
+            putExtra(EXTRA_THREAD_ID, threadId)
+        }
+        val pi = PendingIntent.getBroadcast(
+            ctx,
+            (threadId * 31 + 2).toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+        )
+        return NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_send,
+            "Reply",
+            pi,
+        ).addRemoteInput(remoteInput).setAllowGeneratedReplies(true).build()
+    }
+
     private fun notifId(threadId: Long): Int = (threadId % Int.MAX_VALUE).toInt()
 
     companion object {
@@ -162,5 +209,8 @@ ch(CHANNEL_CONTACTS, "Contacts", NotificationManager.IMPORTANCE_HIGH)
         const val SUMMARY_ID = 1001
         const val EXTRA_THREAD_ID = "thread_id"
         const val ACTION_OPEN_THREAD = "com.srwalter.sms.OPEN_THREAD"
+        const val ACTION_MARK_READ = "com.srwalter.sms.MARK_READ"
+        const val ACTION_REPLY = "com.srwalter.sms.REPLY"
+        const val EXTRA_REPLY_TEXT = "reply_text"
     }
 }
