@@ -118,6 +118,8 @@ class IngestDownloadedMmsUseCaseTest {
             },
             contactRepository = object : ContactRepository {
                 override suspend fun resolve(address: String) = null
+                override suspend fun search(query: String, limit: Int) =
+                    emptyList<com.srwalter.sms.domain.ports.ContactSuggestion>()
                 override fun observeContactLinkage() = flowOf(Unit)
             },
             spamClassifier = SpamClassifier(),

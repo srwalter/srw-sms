@@ -12,8 +12,11 @@ import com.srwalter.sms.domain.MarkReadUseCase
 import com.srwalter.sms.domain.MmsDownloadFeedback
 import com.srwalter.sms.domain.MmsSizeLimits
 import com.srwalter.sms.domain.NotificationPolicyEngine
+import com.srwalter.sms.domain.RecipientField
 import com.srwalter.sms.domain.SendMmsUseCase
 import com.srwalter.sms.domain.SpamClassifier
+import com.srwalter.sms.domain.ports.ContactRepository
+import com.srwalter.sms.domain.ports.ContactSuggestion
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.MmsFeatureFlags
 import com.srwalter.sms.domain.ports.MmsPendingRepository
@@ -34,6 +37,8 @@ import com.srwalter.sms.model.OutboundMessageDraft
 import com.srwalter.sms.model.SpamRule
 import com.srwalter.sms.model.ThreadSummary
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -73,7 +78,12 @@ class MessagingViewModel @Inject constructor(
     private val mmsDownloadGateway: Provider<MmsDownloadGateway>,
     private val downloadMmsUseCase: DownloadMmsUseCase,
     private val sendMmsUseCase: SendMmsUseCase,
+    private val contactRepository: ContactRepository,
 ) : ViewModel() {
+
+    private val _contactSuggestions = MutableStateFlow<List<ContactSuggestion>>(emptyList())
+    val contactSuggestions: StateFlow<List<ContactSuggestion>> = _contactSuggestions.asStateFlow()
+    private var contactSearchJob: Job? = null
 
     val spamRules: StateFlow<List<SpamRule>> = spamRuleRepository.observeRules()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -208,6 +218,36 @@ class MessagingViewModel @Inject constructor(
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
+
+    /**
+     * Debounced address-book search for the incomplete last recipient token.
+     * Call from compose "To" [onValueChange].
+     */
+    fun onComposeAddressQuery(raw: String) {
+        val token = RecipientField.lastToken(raw)
+        contactSearchJob?.cancel()
+        if (token.length < 1) {
+            _contactSuggestions.value = emptyList()
+            return
+        }
+        contactSearchJob = viewModelScope.launch {
+            delay(180)
+            _contactSuggestions.value = runCatching {
+                contactRepository.search(token, limit = 12)
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    fun clearContactSuggestions() {
+        contactSearchJob?.cancel()
+        _contactSuggestions.value = emptyList()
+    }
+
+    /** Apply a contact pick into the multi-recipient field; returns the new "To" text. */
+    fun applyContactSuggestion(raw: String, suggestion: ContactSuggestion): String {
+        clearContactSuggestions()
+        return RecipientField.replaceLastToken(raw, suggestion.number)
+    }
 
     fun sendSms(
         address: String,

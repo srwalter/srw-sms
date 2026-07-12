@@ -156,8 +156,22 @@ data class ResolvedContact(
     val photoUri: String? = null,
 )
 
+/** Address-book hit for compose "To" autocomplete. */
+data class ContactSuggestion(
+    val contactId: Long,
+    val displayName: String,
+    val number: String,
+    val typeLabel: String? = null,
+)
+
 interface ContactRepository {
     suspend fun resolve(address: String): ResolvedContact?
+
+    /**
+     * Prefix search by contact name or phone number for compose autocomplete.
+     * Empty when query blank or READ_CONTACTS denied.
+     */
+    suspend fun search(query: String, limit: Int = 12): List<ContactSuggestion>
 
     fun observeContactLinkage(): Flow<Unit>
 }

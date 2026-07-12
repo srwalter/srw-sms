@@ -51,6 +51,8 @@ class IngestSmsUseCaseTest {
             telephonySmsWriter = writer,
             contactRepository = object : ContactRepository {
                 override suspend fun resolve(address: String) = null
+                override suspend fun search(query: String, limit: Int) =
+                    emptyList<com.srwalter.sms.domain.ports.ContactSuggestion>()
                 override fun observeContactLinkage() = flowOf(Unit)
             },
             spamClassifier = classifier,
@@ -95,6 +97,8 @@ class IngestSmsUseCaseTest {
                 override suspend fun resolve(address: String) =
                     ResolvedContact(9, "Alice")
 
+                override suspend fun search(query: String, limit: Int) =
+                    emptyList<com.srwalter.sms.domain.ports.ContactSuggestion>()
                 override fun observeContactLinkage() = flowOf(Unit)
             },
             spamClassifier = SpamClassifier(),

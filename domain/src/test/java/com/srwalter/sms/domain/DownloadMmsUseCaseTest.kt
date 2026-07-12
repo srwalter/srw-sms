@@ -1,6 +1,7 @@
 package com.srwalter.sms.domain
 
 import com.srwalter.sms.domain.ports.ContactRepository
+import com.srwalter.sms.domain.ports.ContactSuggestion
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.MmsAckSender
 import com.srwalter.sms.domain.ports.MmsDownloadResult
@@ -168,6 +169,8 @@ class DownloadMmsUseCaseTest {
             },
             contactRepository = object : ContactRepository {
                 override suspend fun resolve(address: String): ResolvedContact? = null
+                override suspend fun search(query: String, limit: Int) =
+                    emptyList<ContactSuggestion>()
                 override fun observeContactLinkage(): Flow<Unit> = flowOf(Unit)
             },
             spamClassifier = SpamClassifier(),

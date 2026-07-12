@@ -774,6 +774,7 @@ fun ComposeScreen(
     val pendingAttachments = remember { mutableStateListOf<Pair<String, String>>() }
     val segments = viewModel.segmentCount(body)
     val sendFeedback by viewModel.sendFeedback.collectAsState()
+    val contactSuggestions by viewModel.contactSuggestions.collectAsState()
     val recipients = viewModel.parseRecipients(address)
     val willMms = recipients.size > 1 || pendingAttachments.isNotEmpty()
     val attachLauncher = rememberLauncherForActivityResult(
@@ -781,6 +782,11 @@ fun ComposeScreen(
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         copyUriToCache(context, uri)?.let { pendingAttachments.add(it) }
+    }
+    LaunchedEffect(initialAddress) {
+        if (initialAddress.isNotBlank()) {
+            viewModel.onComposeAddressQuery(initialAddress)
+        }
     }
     Scaffold(
         topBar = {
@@ -793,10 +799,67 @@ fun ComposeScreen(
         Column(modifier = Modifier.padding(padding).padding(16.dp)) {
             TextField(
                 value = address,
-                onValueChange = { address = it },
-                label = { Text("To (comma-separated for group MMS)") },
+                onValueChange = {
+                    address = it
+                    viewModel.onComposeAddressQuery(it)
+                },
+                label = { Text("To (name or number; comma for group MMS)") },
                 modifier = Modifier.fillMaxWidth().testTag("compose_to"),
+                singleLine = true,
             )
+            if (contactSuggestions.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .testTag("compose_contact_suggestions"),
+                    shape = RoundedCornerShape(8.dp),
+                    tonalElevation = 2.dp,
+                    shadowElevation = 2.dp,
+                ) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp),
+                    ) {
+                        items(
+                            items = contactSuggestions,
+                            key = { "${it.contactId}_${it.number}" },
+                        ) { suggestion ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        address = viewModel.applyContactSuggestion(address, suggestion)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("compose_contact_suggestion"),
+                            ) {
+                                Text(
+                                    text = suggestion.displayName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val subtitle = buildString {
+                                    append(suggestion.number)
+                                    suggestion.typeLabel?.takeIf { it.isNotBlank() }?.let {
+                                        append(" · ")
+                                        append(it)
+                                    }
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if (recipients.size > 1) {
                 Text(
                     text = "Group MMS · ${recipients.size} recipients",
