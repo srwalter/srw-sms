@@ -17,6 +17,7 @@ import android.telephony.TelephonyManager
 import android.util.Base64
 import android.util.Log
 import com.srwalter.sms.domain.MmsContentLocationPolicy
+import com.srwalter.sms.domain.ports.MmsApnInfo
 import com.srwalter.sms.domain.ports.MmsDownloadResult
 import com.srwalter.sms.domain.ports.MmsTransport
 import com.srwalter.sms.model.MmsPending
@@ -35,7 +36,7 @@ import kotlin.coroutines.resume
  * MMS HTTP retrieve over a bound cellular/MMS network (PR13).
  *
  * Prefers [SmsManager.downloadMultimediaMessage] (carrier stack handles APN/proxy),
- * falls back to manual HTTP with process network bind + APN proxy.
+ * falls back to manual HTTP with a **held** MMS network lease + APN proxy.
  */
 class MmsTransportImpl(
     private val context: Context,
@@ -80,40 +81,54 @@ class MmsTransportImpl(
             return@withContext MmsDownloadResult.Ok(systemBytes, path)
         }
 
-        // 2) Manual HTTP over bound MMS/cellular network
-        val network = networkBinder.requestMmsNetwork()
+        // 2) Manual HTTP — hold MMS network for the entire transfer (avoids EPERM)
+        val lease = networkBinder.acquireMmsNetwork()
             ?: return@withContext MmsDownloadResult.WaitingForMobileData("no_mms_network")
 
-        val apn = apnResolver.resolve(pending.subscriptionId)
-        Log.i(TAG, "HTTP download apn=${apn?.apnName} proxy=${apn?.proxyHost}:${apn?.proxyPort}")
-
-        try {
-            val bytes = httpGet(network, downloadUrl, apn)
-            if (bytes.isEmpty()) {
-                return@withContext MmsDownloadResult.Failed("empty_body", retryable = true)
+        lease.use { held ->
+            val apn = apnResolver.resolve(pending.subscriptionId)
+            Log.i(
+                TAG,
+                "HTTP download network=${held.network} apn=${apn?.apnName} " +
+                    "proxy=${apn?.proxyHost}:${apn?.proxyPort}",
+            )
+            try {
+                val bytes = httpGet(held.network, downloadUrl, apn)
+                if (bytes.isEmpty()) {
+                    return@withContext MmsDownloadResult.Failed("empty_body", retryable = true)
+                }
+                if (bytes.size > MAX_BYTES) {
+                    return@withContext MmsDownloadResult.Failed("too_large:${bytes.size}", retryable = false)
+                }
+                val path = writeLocal(pending.id, bytes)
+                MmsDownloadResult.Ok(bytes, path)
+            } catch (t: Throwable) {
+                Log.w(TAG, "HTTP download failed", t)
+                val detail = classifyHttpError(t)
+                MmsDownloadResult.Failed(detail.message, retryable = detail.retryable)
             }
-            if (bytes.size > MAX_BYTES) {
-                return@withContext MmsDownloadResult.Failed("too_large:${bytes.size}", retryable = false)
-            }
-            val path = writeLocal(pending.id, bytes)
-            MmsDownloadResult.Ok(bytes, path)
-        } catch (t: Throwable) {
-            Log.w(TAG, "HTTP download failed", t)
-            val detail = cleartextHint(t) ?: (t.message ?: "http_error")
-            // Cleartext blocks are config bugs (not retryable until app allows HTTP).
-            val retryable = cleartextHint(t) == null
-            MmsDownloadResult.Failed(detail, retryable = retryable)
         }
     }
 
-    private fun cleartextHint(t: Throwable): String? {
+    private data class ClassifiedError(val message: String, val retryable: Boolean)
+
+    private fun classifyHttpError(t: Throwable): ClassifiedError {
         val chain = generateSequence(t) { it.cause }.mapNotNull { it.message }.joinToString(" ")
-        if (chain.contains("Cleartext HTTP traffic", ignoreCase = true) ||
-            chain.contains("CLEARTEXT", ignoreCase = true)
-        ) {
-            return "cleartext_blocked: carrier MMSC uses HTTP; enable networkSecurityConfig cleartext"
+        return when {
+            chain.contains("Cleartext HTTP traffic", ignoreCase = true) ||
+                chain.contains("CLEARTEXT", ignoreCase = true) ->
+                ClassifiedError(
+                    "cleartext_blocked: carrier MMSC uses HTTP; enable networkSecurityConfig cleartext",
+                    retryable = false,
+                )
+            chain.contains("EPERM", ignoreCase = true) ||
+                chain.contains("Operation not permitted", ignoreCase = true) ->
+                ClassifiedError(
+                    "socket_eperm: MMS network not held or not bound (retry with mobile data)",
+                    retryable = true,
+                )
+            else -> ClassifiedError(t.message ?: "http_error", retryable = true)
         }
-        return null
     }
 
     private fun maybeAppendTransactionId(url: String, transactionId: String, subscriptionId: Int): String {
@@ -127,7 +142,6 @@ class MmsTransportImpl(
             if (url.contains("?")) {
                 "$url&$transactionId"
             } else {
-                // Common carrier pattern: append to path
                 url.trimEnd('/') + "/" + transactionId.trimStart('/')
             }
         } catch (_: Exception) {
@@ -137,16 +151,14 @@ class MmsTransportImpl(
 
     private fun smsManager(subscriptionId: Int): SmsManager {
         return if (subscriptionId >= 0) {
+            @Suppress("DEPRECATION")
             SmsManager.getSmsManagerForSubscriptionId(subscriptionId)
         } else {
+            @Suppress("DEPRECATION")
             SmsManager.getDefault()
         }
     }
 
-    /**
-     * Use platform MmsService to retrieve PDU into a placeholder content://mms row,
-     * then read the raw body if available, else reconstruct from parts.
-     */
     private suspend fun downloadViaSmsManager(contentLocation: String, pending: MmsPending): ByteArray? {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
@@ -156,7 +168,7 @@ class MmsTransportImpl(
             put(Telephony.Mms.READ, 0)
             put(Telephony.Mms.SEEN, 0)
             put(Telephony.Mms.DATE, pending.receivedAtEpochMs / 1000L)
-            put(Telephony.Mms.MESSAGE_TYPE, 130) // Notification Ind placeholder until filled
+            put(Telephony.Mms.MESSAGE_TYPE, 130)
             if (pending.subscriptionId >= 0) {
                 put(Telephony.Mms.SUBSCRIPTION_ID, pending.subscriptionId)
             }
@@ -170,7 +182,12 @@ class MmsTransportImpl(
             awaitDownloadResult(action) {
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_MUTABLE else 0
-                val pi = PendingIntent.getBroadcast(context, pending.id.toInt() and 0x7FFFFFFF, Intent(action), flags)
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    pending.id.toInt() and 0x7FFFFFFF,
+                    Intent(action),
+                    flags,
+                )
                 smsManager(pending.subscriptionId).downloadMultimediaMessage(
                     context,
                     contentLocation,
@@ -188,19 +205,15 @@ class MmsTransportImpl(
         }
         if (resultCode != android.app.Activity.RESULT_OK) {
             Log.w(TAG, "SmsManager download resultCode=$resultCode")
-            // Keep row for debugging? delete to avoid orphan notifications
             runCatching { resolver.delete(destUri, null, null) }
             return null
         }
 
-        // Prefer reading raw PDU if stored; else stitch part bodies
         val bytes = readDownloadedPdu(destUri)
         if (bytes == null || bytes.isEmpty()) {
             Log.w(TAG, "SmsManager download ok but empty body at $destUri")
             return null
         }
-        // Leave the telephony row — IngestDownloadedMmsUseCase will also write;
-        // delete placeholder to avoid duplicates, Room is SoT for UX.
         runCatching { resolver.delete(destUri, null, null) }
         return bytes
     }
@@ -241,13 +254,17 @@ class MmsTransportImpl(
         }
 
     private fun readDownloadedPdu(messageUri: Uri): ByteArray? {
-        // Some stacks store full PDU as a part with content-type application/vnd.wap.mms-message
         val id = messageUri.lastPathSegment ?: return null
         val partUri = Uri.parse("content://mms/part")
         return try {
             context.contentResolver.query(
                 partUri,
-                arrayOf(Telephony.Mms.Part._ID, Telephony.Mms.Part.CONTENT_TYPE, Telephony.Mms.Part._DATA, Telephony.Mms.Part.TEXT),
+                arrayOf(
+                    Telephony.Mms.Part._ID,
+                    Telephony.Mms.Part.CONTENT_TYPE,
+                    Telephony.Mms.Part._DATA,
+                    Telephony.Mms.Part.TEXT,
+                ),
                 "${Telephony.Mms.Part.MSG_ID}=?",
                 arrayOf(id),
                 null,
@@ -268,11 +285,11 @@ class MmsTransportImpl(
                         if (bytes != null && bytes.isNotEmpty()) chunks += bytes
                     }
                 }
-                if (chunks.isEmpty()) null else {
-                    // If single binary part that looks like full RetrieveConf, use it
+                if (chunks.isEmpty()) {
+                    null
+                } else {
                     chunks.firstOrNull { it.size > 32 && (it[0].toInt() and 0xFF) == 0x8C }
-                        ?: // Otherwise wrap is not possible — return first image/binary or all concatenated with markers
-                        chunks.maxByOrNull { it.size }
+                        ?: chunks.maxByOrNull { it.size }
                 }
             }
         } catch (t: Throwable) {
@@ -295,10 +312,14 @@ class MmsTransportImpl(
         }
     }
 
+    /**
+     * HTTP GET on the held MMS network. Keeps process bound for the full
+     * connect+read so proxy sockets stay on the MMS APN.
+     */
     private fun httpGet(
         network: Network,
         contentLocation: String,
-        apn: com.srwalter.sms.domain.ports.MmsApnInfo?,
+        apn: MmsApnInfo?,
     ): ByteArray {
         val cm = context.getSystemService(ConnectivityManager::class.java)
         val previous = if (Build.VERSION.SDK_INT >= 23) {
@@ -306,56 +327,111 @@ class MmsTransportImpl(
         } else {
             null
         }
-        try {
-            cm.bindProcessToNetwork(network)
 
+        // Prefer bind for entire request — required for proxy sockets and some OEM stacks.
+        val bound = try {
+            cm.bindProcessToNetwork(network)
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "bindProcessToNetwork failed; using Network.openConnection only", t)
+            false
+        }
+
+        try {
             val url = URL(contentLocation)
             val proxyHost = apn?.proxyHost?.takeIf { it.isNotBlank() }
             val proxyPort = apn?.proxyPort?.takeIf { it > 0 } ?: 80
-            val conn = if (proxyHost != null) {
-                // Critical: many carriers require HTTP proxy on MMS APN.
-                // Bind process to network first, then open via explicit Proxy.
-                val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(proxyHost, proxyPort))
-                url.openConnection(proxy) as HttpURLConnection
-            } else {
-                network.openConnection(url) as HttpURLConnection
+
+            // Try direct on Network first (MMSC IPs are often only on MMS APN).
+            // If APN lists a proxy, try proxy second only if direct fails — many modern
+            // carriers route MMSC without an app-visible proxy once the APN is up.
+            val attempts = buildList {
+                add("direct" to null as Proxy?)
+                if (proxyHost != null) {
+                    add(
+                        "proxy" to Proxy(
+                            Proxy.Type.HTTP,
+                            InetSocketAddress(proxyHost, proxyPort),
+                        ),
+                    )
+                }
             }
 
+            var lastError: Throwable? = null
+            for ((label, proxy) in attempts) {
+                try {
+                    Log.i(TAG, "HTTP GET attempt=$label url=${contentLocation.take(80)}")
+                    val conn = openConn(network, url, proxy, bound)
+                    applyMmsHeaders(conn, apn)
+                    conn.connect()
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        val err = conn.errorStream?.readBytes()?.decodeToString()?.take(200)
+                        conn.disconnect()
+                        throw IllegalStateException("http_$code:${err.orEmpty()}")
+                    }
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    conn.disconnect()
+                    Log.i(TAG, "HTTP GET ok attempt=$label bytes=${bytes.size}")
+                    return bytes
+                } catch (t: Throwable) {
+                    Log.w(TAG, "HTTP GET attempt=$label failed", t)
+                    lastError = t
+                }
+            }
+            throw lastError ?: IllegalStateException("http_error")
+        } finally {
+            if (bound) {
+                try {
+                    cm.bindProcessToNetwork(previous)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun openConn(
+        network: Network,
+        url: URL,
+        proxy: Proxy?,
+        processBound: Boolean,
+    ): HttpURLConnection {
+        return when {
+            proxy != null && processBound ->
+                url.openConnection(proxy) as HttpURLConnection
+            proxy != null -> {
+                // Without process bind, try Network.openConnection then hope proxy is APN-side.
+                // Explicit Proxy without bind often causes EPERM on restricted MMS nets.
+                try {
+                    network.openConnection(url) as HttpURLConnection
+                } catch (_: Exception) {
+                    url.openConnection(proxy) as HttpURLConnection
+                }
+            }
+            else ->
+                network.openConnection(url) as HttpURLConnection
+        }.also { conn ->
             conn.instanceFollowRedirects = false
             conn.connectTimeout = CONNECT_TIMEOUT_MS
             conn.readTimeout = READ_TIMEOUT_MS
             conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", USER_AGENT)
-            conn.setRequestProperty(
-                "Accept",
-                "*/*, application/vnd.wap.mms-message, application/vnd.wap.sic",
+        }
+    }
+
+    private fun applyMmsHeaders(conn: HttpURLConnection, apn: MmsApnInfo?) {
+        conn.setRequestProperty("User-Agent", USER_AGENT)
+        conn.setRequestProperty(
+            "Accept",
+            "*/*, application/vnd.wap.mms-message, application/vnd.wap.sic",
+        )
+        conn.setRequestProperty("Accept-Language", "en-US")
+        conn.setRequestProperty("x-wap-profile", UA_PROF)
+        if (!apn?.user.isNullOrBlank()) {
+            val token = Base64.encodeToString(
+                "${apn!!.user}:${apn.password.orEmpty()}".toByteArray(Charsets.ISO_8859_1),
+                Base64.NO_WRAP,
             )
-            conn.setRequestProperty("Accept-Language", "en-US")
-            conn.setRequestProperty("x-wap-profile", UA_PROF)
-
-            if (!apn?.user.isNullOrBlank()) {
-                val token = Base64.encodeToString(
-                    "${apn!!.user}:${apn.password.orEmpty()}".toByteArray(Charsets.ISO_8859_1),
-                    Base64.NO_WRAP,
-                )
-                conn.setRequestProperty("Proxy-Authorization", "Basic $token")
-            }
-
-            conn.connect()
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                val err = conn.errorStream?.readBytes()?.decodeToString()?.take(200)
-                conn.disconnect()
-                throw IllegalStateException("http_$code:${err.orEmpty()}")
-            }
-            val bytes = conn.inputStream.use { it.readBytes() }
-            conn.disconnect()
-            return bytes
-        } finally {
-            try {
-                cm.bindProcessToNetwork(previous)
-            } catch (_: Exception) {
-            }
+            conn.setRequestProperty("Proxy-Authorization", "Basic $token")
         }
     }
 
