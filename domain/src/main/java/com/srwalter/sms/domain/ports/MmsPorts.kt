@@ -71,6 +71,33 @@ interface TelephonyMmsWriter {
         subscriptionId: Int,
         parts: List<AttachmentDraft>,
     ): MmsProviderInsertResult
+
+    suspend fun insertOutbox(
+        recipients: List<String>,
+        subject: String?,
+        body: String,
+        timestampMs: Long,
+        subscriptionId: Int,
+        parts: List<AttachmentDraft>,
+    ): MmsProviderInsertResult
+}
+
+data class MmsSendRequest(
+    val recipients: List<String>,
+    val subject: String?,
+    val body: String,
+    val parts: List<AttachmentDraft>,
+    val subscriptionId: Int = -1,
+    /** Room message id for status updates. */
+    val messageId: Long = 0,
+    /** Provider outbox URI path id when pre-inserted. */
+    val providerMmsId: Long? = null,
+)
+
+sealed class MmsSendResult {
+    data class Ok(val providerMmsId: Long?) : MmsSendResult()
+    data class WaitingForMobileData(val detail: String) : MmsSendResult()
+    data class Failed(val detail: String, val retryable: Boolean) : MmsSendResult()
 }
 
 /** Soft-fail NotifyResp / AcknowledgeInd after successful retrieve. */
@@ -126,4 +153,6 @@ interface MmsTransport {
      * @param allowRoaming when true (user tapped Download), skip the roaming confirm gate.
      */
     suspend fun download(pending: MmsPending, allowRoaming: Boolean = false): MmsDownloadResult
+
+    suspend fun send(request: MmsSendRequest): MmsSendResult
 }

@@ -9,6 +9,7 @@ import com.srwalter.sms.domain.IngestMmsNotificationUseCase
 import com.srwalter.sms.domain.IngestSmsUseCase
 import com.srwalter.sms.domain.MarkReadUseCase
 import com.srwalter.sms.domain.NotificationPolicyEngine
+import com.srwalter.sms.domain.SendMmsUseCase
 import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.ContactRepository
 import com.srwalter.sms.domain.ports.MessageRepository
@@ -226,4 +227,14 @@ object TelephonyModule {
         ingestDownloadedMms: IngestDownloadedMmsUseCase,
     ): DownloadMmsUseCase =
         DownloadMmsUseCase(pendingRepository, transport, featureFlags, ingestDownloadedMms)
+
+    @Provides
+    @Singleton
+    fun provideSendMmsUseCase(
+        messageRepository: MessageRepository,
+        telephonyMmsWriter: TelephonyMmsWriter,
+        transport: MmsTransport,
+        featureFlags: MmsFeatureFlags,
+    ): SendMmsUseCase =
+        SendMmsUseCase(messageRepository, telephonyMmsWriter, transport, featureFlags)
 }

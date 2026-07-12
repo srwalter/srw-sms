@@ -160,6 +160,12 @@ private class FakeMessageRepo : MessageRepository {
 
     override suspend fun upsertInboundMms(msg: com.srwalter.sms.model.InboundMmsDraft): Message = error("n/a")
     override suspend fun upsertOutbound(msg: OutboundMessageDraft): Message = error("n/a")
+    override suspend fun upsertOutboundMms(msg: com.srwalter.sms.model.OutboundMmsDraft): Message = error("n/a")
+    override suspend fun updateMessageStatus(
+        messageId: Long,
+        status: MessageStatus,
+        providerMmsId: Long?,
+    ) = Unit
     override fun observeAttachmentsForThread(threadId: Long) =
         flowOf(emptyList<com.srwalter.sms.model.Attachment>())
     override suspend fun listAttachments(messageId: Long) = emptyList<com.srwalter.sms.model.Attachment>()

@@ -101,6 +101,15 @@ class IngestDownloadedMmsUseCaseTest {
                     subscriptionId: Int,
                     parts: List<AttachmentDraft>,
                 ) = MmsProviderInsertResult(55L, 66L, listOf(1L, 2L), true)
+
+                override suspend fun insertOutbox(
+                    recipients: List<String>,
+                    subject: String?,
+                    body: String,
+                    timestampMs: Long,
+                    subscriptionId: Int,
+                    parts: List<AttachmentDraft>,
+                ) = MmsProviderInsertResult(1L, 2L, emptyList(), true)
             },
             contactRepository = object : ContactRepository {
                 override suspend fun resolve(address: String) = null
@@ -176,6 +185,12 @@ class IngestDownloadedMmsUseCaseTest {
             )
         }
         override suspend fun upsertOutbound(msg: OutboundMessageDraft): Message = error("n/a")
+        override suspend fun upsertOutboundMms(msg: com.srwalter.sms.model.OutboundMmsDraft): Message = error("n/a")
+        override suspend fun updateMessageStatus(
+            messageId: Long,
+            status: MessageStatus,
+            providerMmsId: Long?,
+        ) = Unit
         override fun observeAttachmentsForThread(threadId: Long) = flowOf(emptyList<Attachment>())
         override suspend fun listAttachments(messageId: Long) = emptyList<Attachment>()
         override suspend fun markRead(threadId: Long, read: Boolean) = Unit

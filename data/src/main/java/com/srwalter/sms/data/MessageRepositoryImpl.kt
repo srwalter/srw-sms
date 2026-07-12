@@ -18,6 +18,7 @@ import com.srwalter.sms.model.InboundMmsDraft
 import com.srwalter.sms.model.Message
 import com.srwalter.sms.model.MessageStatus
 import com.srwalter.sms.model.OutboundMessageDraft
+import com.srwalter.sms.model.OutboundMmsDraft
 import com.srwalter.sms.model.ThreadSummary
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -175,6 +176,88 @@ class MessageRepositoryImpl(
         val id = messages.insert(entity)
         recomputeThreadFolder(threadId)
         return messages.getById(id)!!.toModel()
+    }
+
+    override suspend fun upsertOutboundMms(msg: OutboundMmsDraft): Message {
+        val existing = messages.findByIdempotencyKey(msg.idempotencyKey)
+        if (existing != null) return existing.toModel()
+
+        val addressKey = PhoneNormalize.normalizedAddressKey(msg.recipients.ifEmpty { listOf(msg.address) })
+        val display = if (msg.recipients.size > 1) {
+            msg.recipients.joinToString(", ")
+        } else {
+            msg.address
+        }
+        val snippet = buildString {
+            if (!msg.subject.isNullOrBlank()) append(msg.subject)
+            if (msg.body.isNotBlank()) {
+                if (isNotEmpty()) append(" — ")
+                append(msg.body)
+            }
+            if (isEmpty() && msg.attachments.isNotEmpty()) append(msg.attachments.first().contentType)
+            if (isEmpty()) append("MMS")
+        }
+        val threadId = ensureThread(
+            addressKey = addressKey,
+            address = msg.address,
+            providerThreadId = msg.providerThreadId,
+            displayName = display,
+            direction = Direction.OUT,
+            body = snippet,
+            timestamp = msg.timestamp,
+            isSpam = false,
+            recipients = msg.recipients,
+        )
+
+        val entity = MessageEntity(
+            thread_id = threadId,
+            provider_mms_id = msg.providerMmsId,
+            idempotency_key = msg.idempotencyKey,
+            type = "MMS",
+            direction = Direction.OUT.name,
+            sender_address = msg.address,
+            body = msg.body.ifBlank { snippet },
+            subject = msg.subject,
+            timestamp = msg.timestamp,
+            subscription_id = msg.subscriptionId,
+            status = msg.status.name,
+            read = true,
+            is_spam = false,
+            needs_provider_sync = msg.providerMmsId == null,
+        )
+        val id = messages.insert(entity)
+        if (msg.attachments.isNotEmpty()) {
+            attachments.insertAll(
+                msg.attachments.map { a ->
+                    AttachmentEntity(
+                        message_id = id,
+                        part_index = a.partIndex,
+                        content_type = a.contentType,
+                        file_name = a.fileName,
+                        local_path = a.localPath,
+                        size_bytes = a.sizeBytes,
+                        provider_part_id = a.providerPartId,
+                    )
+                },
+            )
+        }
+        recomputeThreadFolder(threadId)
+        return messages.getById(id)!!.toModel()
+    }
+
+    override suspend fun updateMessageStatus(
+        messageId: Long,
+        status: MessageStatus,
+        providerMmsId: Long?,
+    ) {
+        val msg = messages.getById(messageId) ?: return
+        messages.update(
+            msg.copy(
+                status = status.name,
+                provider_mms_id = providerMmsId ?: msg.provider_mms_id,
+            ),
+        )
+        recomputeThreadFolder(msg.thread_id)
     }
 
     override suspend fun markRead(threadId: Long, read: Boolean) {
@@ -457,6 +540,7 @@ class MessageRepositoryImpl(
         body: String,
         timestamp: Long,
         isSpam: Boolean,
+        recipients: List<String> = emptyList(),
     ): Long {
         val existing = threads.getByAddressKey(addressKey)
             ?: providerThreadId?.let { threads.getByProviderThreadId(it) }
@@ -473,8 +557,18 @@ class MessageRepositoryImpl(
                         existing.last_inbound_timestamp
                     },
                     unread_count = unreadBump,
+                    is_group = existing.is_group || recipients.size > 1,
+                    participant_count = maxOf(existing.participant_count, recipients.size.coerceAtLeast(1)),
                 ),
             )
+            recipients.forEach { r ->
+                participants.upsert(
+                    ThreadParticipantEntity(
+                        thread_id = existing.id,
+                        address = PhoneNormalize.normalize(r),
+                    ),
+                )
+            }
             return existing.id
         }
 
@@ -482,12 +576,13 @@ class MessageRepositoryImpl(
             direction == Direction.IN && isSpam -> Folder.SPAM.name
             else -> Folder.INBOX.name
         }
+        val isGroup = recipients.size > 1
         val id = threads.insert(
             ThreadEntity(
                 provider_thread_id = providerThreadId,
                 normalized_address_key = addressKey,
-                participant_count = 1,
-                is_group = false,
+                participant_count = recipients.size.coerceAtLeast(1),
+                is_group = isGroup,
                 snippet = body.take(120),
                 last_message_timestamp = timestamp,
                 last_inbound_timestamp = if (direction == Direction.IN) timestamp else 0,
@@ -496,12 +591,15 @@ class MessageRepositoryImpl(
                 display_name = displayName,
             ),
         )
-        participants.upsert(
-            ThreadParticipantEntity(
-                thread_id = id,
-                address = PhoneNormalize.normalize(address),
-            ),
-        )
+        val addrs = if (recipients.isNotEmpty()) recipients else listOf(address)
+        addrs.forEach { r ->
+            participants.upsert(
+                ThreadParticipantEntity(
+                    thread_id = id,
+                    address = PhoneNormalize.normalize(r),
+                ),
+            )
+        }
         return id
     }
 

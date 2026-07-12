@@ -6,7 +6,9 @@ import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.InboundMessageDraft
 import com.srwalter.sms.model.InboundMmsDraft
 import com.srwalter.sms.model.Message
+import com.srwalter.sms.model.MessageStatus
 import com.srwalter.sms.model.OutboundMessageDraft
+import com.srwalter.sms.model.OutboundMmsDraft
 import com.srwalter.sms.model.SpamRule
 import com.srwalter.sms.model.ThreadSummary
 import kotlinx.coroutines.flow.Flow
@@ -19,6 +21,14 @@ interface MessageRepository {
     suspend fun upsertInboundMms(msg: InboundMmsDraft): Message
 
     suspend fun upsertOutbound(msg: OutboundMessageDraft): Message
+
+    suspend fun upsertOutboundMms(msg: OutboundMmsDraft): Message
+
+    suspend fun updateMessageStatus(
+        messageId: Long,
+        status: MessageStatus,
+        providerMmsId: Long? = null,
+    )
 
     fun observeAttachmentsForThread(threadId: Long): Flow<List<Attachment>>
 

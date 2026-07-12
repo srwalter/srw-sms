@@ -23,6 +23,8 @@ import androidx.core.content.ContextCompat
 import com.srwalter.sms.domain.MmsContentLocationPolicy
 import com.srwalter.sms.domain.ports.MmsApnInfo
 import com.srwalter.sms.domain.ports.MmsDownloadResult
+import com.srwalter.sms.domain.ports.MmsSendRequest
+import com.srwalter.sms.domain.ports.MmsSendResult
 import com.srwalter.sms.domain.ports.MmsTransport
 import com.srwalter.sms.model.MmsPending
 import kotlinx.coroutines.Dispatchers
@@ -37,9 +39,9 @@ import java.net.URL
 import kotlin.coroutines.resume
 
 /**
- * MMS HTTP retrieve over a bound cellular/MMS network (PR13).
+ * MMS HTTP retrieve/send over a bound cellular/MMS network (PR13–15).
  *
- * Prefers [SmsManager.downloadMultimediaMessage] (carrier stack handles APN/proxy),
+ * Prefers [SmsManager] multimedia APIs (carrier stack handles APN/proxy),
  * falls back to manual HTTP with a **held** MMS network lease + APN proxy.
  */
 class MmsTransportImpl(
@@ -121,6 +123,131 @@ class MmsTransportImpl(
                 Log.w(TAG, "HTTP download failed", t)
                 val detail = classifyHttpError(t)
                 MmsDownloadResult.Failed(detail.message, retryable = detail.retryable)
+            }
+        }
+    }
+
+    override suspend fun send(request: MmsSendRequest): MmsSendResult = withContext(Dispatchers.IO) {
+        if (!hasInternetPermission()) {
+            return@withContext MmsSendResult.Failed(INTERNET_PERMISSION_DENIED, retryable = false)
+        }
+        if (request.recipients.isEmpty()) {
+            return@withContext MmsSendResult.Failed("no_recipients", retryable = false)
+        }
+
+        // 1) System send when we have a provider outbox row
+        val providerId = request.providerMmsId
+        if (providerId != null) {
+            val systemOk = runCatching {
+                sendViaSmsManager(providerId, request.subscriptionId)
+            }.onFailure {
+                Log.w(TAG, "SmsManager send failed, will try HTTP", it)
+            }.getOrNull()
+            if (systemOk == true) {
+                return@withContext MmsSendResult.Ok(providerId)
+            }
+        }
+
+        // 2) HTTP POST SendReq to MMSC via held network + proxy
+        val lease = networkBinder.acquireMmsNetwork()
+            ?: return@withContext MmsSendResult.WaitingForMobileData("no_mms_network")
+
+        lease.use { held ->
+            val apn = apnResolver.resolve(request.subscriptionId)
+                ?: guessAttApnIfNeeded("http://mmsc.mobile.att.net/")
+            val mmsc = apn?.mmsc?.takeIf { it.isNotBlank() }
+                ?: return@withContext MmsSendResult.Failed("no_mmsc_in_apn", retryable = false)
+            Log.i(TAG, "HTTP send mmsc=$mmsc proxy=${apn?.proxyHost}:${apn?.proxyPort}")
+            try {
+                val pdu = MmsSendReqBuilder.build(
+                    recipients = request.recipients,
+                    subject = request.subject,
+                    body = request.body,
+                    parts = request.parts,
+                )
+                httpPost(held.network, mmsc, pdu, apn)
+                MmsSendResult.Ok(request.providerMmsId)
+            } catch (t: Throwable) {
+                Log.w(TAG, "HTTP send failed", t)
+                val detail = classifyHttpError(t)
+                MmsSendResult.Failed(detail.message, retryable = detail.retryable)
+            }
+        }
+    }
+
+    private suspend fun sendViaSmsManager(providerMmsId: Long, subscriptionId: Int): Boolean {
+        val uri = Uri.withAppendedPath(Telephony.Mms.CONTENT_URI, providerMmsId.toString())
+        val action = "${context.packageName}.MMS_SENT_$providerMmsId"
+        val resultCode = withTimeoutOrNull(DOWNLOAD_TIMEOUT_MS) {
+            awaitDownloadResult(action) {
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_MUTABLE else 0
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    providerMmsId.toInt() and 0x7FFFFFFF,
+                    Intent(action),
+                    flags,
+                )
+                smsManager(subscriptionId).sendMultimediaMessage(
+                    context,
+                    uri,
+                    /* locationUrl */ null,
+                    /* configOverrides */ null,
+                    pi,
+                )
+            }
+        }
+        Log.i(TAG, "SmsManager send resultCode=$resultCode for mmsId=$providerMmsId")
+        return resultCode == android.app.Activity.RESULT_OK
+    }
+
+    private fun httpPost(
+        network: Network,
+        mmsc: String,
+        body: ByteArray,
+        apn: MmsApnInfo?,
+    ): ByteArray {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val previous = if (Build.VERSION.SDK_INT >= 23) cm.boundNetworkForProcess else null
+        val bound = try {
+            cm.bindProcessToNetwork(network)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+        try {
+            val url = URL(mmsc)
+            val proxyHost = apn?.proxyHost?.takeIf { it.isNotBlank() }
+            val proxyPort = apn?.proxyPort?.takeIf { it > 0 } ?: 80
+            val proxy = if (proxyHost != null) {
+                val addr = resolveProxyAddress(network, proxyHost, proxyPort)
+                Proxy(Proxy.Type.HTTP, addr)
+            } else {
+                null
+            }
+            val conn = openConn(network, url, proxy, bound, CONNECT_TIMEOUT_MS)
+            conn.doOutput = true
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("Content-Type", "application/vnd.wap.mms-message")
+            conn.setRequestProperty("Content-Length", body.size.toString())
+            applyMmsHeaders(conn, apn)
+            conn.outputStream.use { it.write(body) }
+            conn.connect()
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = conn.errorStream?.readBytes()?.decodeToString()?.take(200)
+                conn.disconnect()
+                throw IllegalStateException("http_$code:${err.orEmpty()}")
+            }
+            val resp = conn.inputStream.use { it.readBytes() }
+            conn.disconnect()
+            return resp
+        } finally {
+            if (bound) {
+                try {
+                    cm.bindProcessToNetwork(previous)
+                } catch (_: Exception) {
+                }
             }
         }
     }

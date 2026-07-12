@@ -10,16 +10,20 @@ import com.srwalter.sms.domain.FolderNotificationConfig
 import com.srwalter.sms.domain.Idempotency
 import com.srwalter.sms.domain.MarkReadUseCase
 import com.srwalter.sms.domain.MmsDownloadFeedback
+import com.srwalter.sms.domain.MmsSizeLimits
 import com.srwalter.sms.domain.NotificationPolicyEngine
+import com.srwalter.sms.domain.SendMmsUseCase
 import com.srwalter.sms.domain.SpamClassifier
 import com.srwalter.sms.domain.ports.MessageRepository
 import com.srwalter.sms.domain.ports.MmsFeatureFlags
 import com.srwalter.sms.domain.ports.MmsPendingRepository
+import com.srwalter.sms.domain.ports.MmsSendResult
 import com.srwalter.sms.domain.ports.NotificationPrefsRepository
 import com.srwalter.sms.domain.ports.SaveRuleResult
 import com.srwalter.sms.domain.ports.SmsRoleController
 import com.srwalter.sms.domain.ports.SpamRuleRepository
 import com.srwalter.sms.model.Attachment
+import com.srwalter.sms.model.AttachmentDraft
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.MatchTarget
 import com.srwalter.sms.model.Message
@@ -68,6 +72,7 @@ class MessagingViewModel @Inject constructor(
     private val mmsPendingRepository: MmsPendingRepository,
     private val mmsDownloadGateway: Provider<MmsDownloadGateway>,
     private val downloadMmsUseCase: DownloadMmsUseCase,
+    private val sendMmsUseCase: SendMmsUseCase,
 ) : ViewModel() {
 
     val spamRules: StateFlow<List<SpamRule>> = spamRuleRepository.observeRules()
@@ -194,49 +199,159 @@ class MessagingViewModel @Inject constructor(
     fun segmentCount(body: String): Int =
         if (body.isEmpty()) 1 else smsSendGateway.get().segmentCount(body)
 
-    fun sendSms(address: String, body: String, onDone: (Long?) -> Unit = {}) {
+    private val _sendFeedback = MutableStateFlow<String?>(null)
+    val sendFeedback: StateFlow<String?> = _sendFeedback.asStateFlow()
+
+    fun parseRecipients(raw: String): List<String> =
+        raw.split(',', ';', '\n', '\r')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    fun sendSms(
+        address: String,
+        body: String,
+        attachmentPaths: List<Pair<String, String>> = emptyList(), // path to contentType
+        onDone: (Long?) -> Unit = {},
+    ) {
         viewModelScope.launch {
-            val ts = System.currentTimeMillis()
-            val key = Idempotency.smsKey(
-                subscriptionId = -1,
-                originatingAddress = address,
-                serviceCenter = null,
-                timestampMillis = ts,
+            val recipients = parseRecipients(address)
+            if (recipients.isEmpty()) {
+                _sendFeedback.value = "Add at least one recipient"
+                onDone(null)
+                return@launch
+            }
+            val parts = attachmentPaths.mapIndexed { i, (path, mime) ->
+                val file = java.io.File(path)
+                AttachmentDraft(
+                    partIndex = i,
+                    contentType = mime.ifBlank { "application/octet-stream" },
+                    fileName = file.name.ifBlank { "part$i" },
+                    localPath = path,
+                    sizeBytes = file.length(),
+                )
+            }
+            val useMms = MmsSizeLimits.requiresMms(recipients, parts)
+            if (!useMms) {
+                val primary = recipients.first()
+                val ts = System.currentTimeMillis()
+                val key = Idempotency.smsKey(
+                    subscriptionId = -1,
+                    originatingAddress = primary,
+                    serviceCenter = null,
+                    timestampMillis = ts,
+                    body = body,
+                    pduBlobSha256OrEmpty = "",
+                    format = "out",
+                )
+                val draft = OutboundMessageDraft(
+                    idempotencyKey = key,
+                    address = primary,
+                    body = body,
+                    timestamp = ts,
+                    subscriptionId = -1,
+                    status = MessageStatus.SENDING,
+                )
+                val msg = messageRepository.upsertOutbound(draft)
+                smsSendGateway.get().insertSentProvider(primary, body, ts, -1)
+                smsSendGateway.get().sendText(primary, body, -1, msg.id)
+                // Additional recipients as separate SMS (simple multi-SMS)
+                recipients.drop(1).forEach { r ->
+                    val k = Idempotency.smsKey(-1, r, null, ts, body, "", "out")
+                    val d = OutboundMessageDraft(k, r, body, ts, -1, status = MessageStatus.SENDING)
+                    val m = messageRepository.upsertOutbound(d)
+                    smsSendGateway.get().insertSentProvider(r, body, ts, -1)
+                    smsSendGateway.get().sendText(r, body, -1, m.id)
+                }
+                _sendFeedback.value = null
+                onDone(msg.threadId)
+                return@launch
+            }
+
+            val size = MmsSizeLimits.check(parts, body.toByteArray().size)
+            if (!size.ok) {
+                _sendFeedback.value = "Attachment too large (max 1 MB total)"
+                onDone(null)
+                return@launch
+            }
+            _sendFeedback.value = "Sending MMS…"
+            val outcome = sendMmsUseCase.send(
+                recipients = recipients,
                 body = body,
-                pduBlobSha256OrEmpty = "",
-                format = "out",
+                parts = parts,
+                force = true,
             )
-            val draft = OutboundMessageDraft(
-                idempotencyKey = key,
-                address = address.trim(),
-                body = body,
-                timestamp = ts,
-                subscriptionId = -1,
-                status = MessageStatus.SENDING,
-            )
-            val msg = messageRepository.upsertOutbound(draft)
-            smsSendGateway.get().insertSentProvider(address.trim(), body, ts, -1)
-            smsSendGateway.get().sendText(address.trim(), body, -1, msg.id)
-            onDone(msg.threadId)
+            _sendFeedback.value = when (val r = outcome.result) {
+                is MmsSendResult.Ok -> "MMS sent"
+                is MmsSendResult.WaitingForMobileData -> "Need mobile data: ${r.detail}"
+                is MmsSendResult.Failed -> "MMS failed: ${r.detail}"
+            }
+            onDone(outcome.message?.threadId)
         }
     }
 
     /** Reply in an existing thread using its primary address key. */
-    fun replyInThread(threadId: Long, body: String, onDone: (Boolean) -> Unit = {}) {
+    fun replyInThread(
+        threadId: Long,
+        body: String,
+        attachmentPaths: List<Pair<String, String>> = emptyList(),
+        onDone: (Boolean) -> Unit = {},
+    ) {
         viewModelScope.launch {
             val thread = messageRepository.getThread(threadId)
             val trimmed = body.trim()
-            if (thread == null || trimmed.isEmpty()) {
+            if (thread == null || (trimmed.isEmpty() && attachmentPaths.isEmpty())) {
                 onDone(false)
                 return@launch
             }
-            val address = thread.normalizedAddressKey
-                .substringBefore('\u001F')
-                .ifBlank { thread.displayName }
-            if (address.isBlank()) {
+            val recipients = thread.normalizedAddressKey
+                .split('\u001F')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .ifEmpty {
+                    listOfNotNull(
+                        thread.normalizedAddressKey.substringBefore('\u001F')
+                            .ifBlank { thread.displayName }
+                            .takeIf { it.isNotBlank() },
+                    )
+                }
+            if (recipients.isEmpty()) {
                 onDone(false)
                 return@launch
             }
+            val parts = attachmentPaths.mapIndexed { i, (path, mime) ->
+                val file = java.io.File(path)
+                AttachmentDraft(
+                    partIndex = i,
+                    contentType = mime.ifBlank { "application/octet-stream" },
+                    fileName = file.name.ifBlank { "part$i" },
+                    localPath = path,
+                    sizeBytes = file.length(),
+                )
+            }
+            if (MmsSizeLimits.requiresMms(recipients, parts)) {
+                val size = MmsSizeLimits.check(parts, trimmed.toByteArray().size)
+                if (!size.ok) {
+                    _sendFeedback.value = "Attachment too large (max 1 MB total)"
+                    onDone(false)
+                    return@launch
+                }
+                _sendFeedback.value = "Sending MMS…"
+                val outcome = sendMmsUseCase.send(
+                    recipients = recipients,
+                    body = trimmed,
+                    parts = parts,
+                    force = true,
+                )
+                _sendFeedback.value = when (val r = outcome.result) {
+                    is MmsSendResult.Ok -> "MMS sent"
+                    is MmsSendResult.WaitingForMobileData -> "Need mobile data: ${r.detail}"
+                    is MmsSendResult.Failed -> "MMS failed: ${r.detail}"
+                }
+                onDone(outcome.result is MmsSendResult.Ok)
+                return@launch
+            }
+            val address = recipients.first()
             val ts = System.currentTimeMillis()
             val key = Idempotency.smsKey(
                 subscriptionId = -1,

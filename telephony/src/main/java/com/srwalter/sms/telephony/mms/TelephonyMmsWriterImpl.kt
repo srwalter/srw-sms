@@ -13,11 +13,85 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Dual-write inbound MMS into Telephony provider (PR14).
+ * Dual-write MMS into Telephony provider (PR14 inbox / PR15 outbox).
  */
 class TelephonyMmsWriterImpl(
     private val context: Context,
 ) : TelephonyMmsWriter {
+
+    override suspend fun insertOutbox(
+        recipients: List<String>,
+        subject: String?,
+        body: String,
+        timestampMs: Long,
+        subscriptionId: Int,
+        parts: List<AttachmentDraft>,
+    ): MmsProviderInsertResult = withContext(Dispatchers.IO) {
+        try {
+            val threadId = try {
+                if (recipients.size == 1) {
+                    Telephony.Threads.getOrCreateThreadId(context, recipients.first())
+                } else {
+                    Telephony.Threads.getOrCreateThreadId(context, HashSet(recipients))
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "getOrCreateThreadId failed", t)
+                null
+            }
+
+            val msgValues = ContentValues().apply {
+                put(Telephony.Mms.THREAD_ID, threadId)
+                put(Telephony.Mms.MESSAGE_BOX, Telephony.Mms.MESSAGE_BOX_OUTBOX)
+                put(Telephony.Mms.READ, 1)
+                put(Telephony.Mms.SEEN, 1)
+                put(Telephony.Mms.DATE, timestampMs / 1000L)
+                put(Telephony.Mms.DATE_SENT, timestampMs / 1000L)
+                put(Telephony.Mms.MESSAGE_TYPE, MESSAGE_TYPE_SEND_REQ)
+                put(Telephony.Mms.MMS_VERSION, MMS_VERSION_1_2)
+                put(Telephony.Mms.MESSAGE_CLASS, "personal")
+                put(Telephony.Mms.PRIORITY, PRIORITY_NORMAL)
+                put(Telephony.Mms.READ_REPORT, 0)
+                put(Telephony.Mms.REPORT_ALLOWED, 0)
+                put(
+                    Telephony.Mms.MESSAGE_SIZE,
+                    parts.sumOf { it.sizeBytes }.coerceAtLeast(body.length.toLong()),
+                )
+                put(Telephony.Mms.SUBJECT, subject.orEmpty())
+                put(Telephony.Mms.SUBJECT_CHARSET, CHARSET_UTF8)
+                put(Telephony.Mms.CONTENT_TYPE, "application/vnd.wap.multipart.related")
+                put(Telephony.Mms.TRANSACTION_ID, "srw-out-${System.currentTimeMillis()}")
+                if (subscriptionId >= 0) {
+                    put(Telephony.Mms.SUBSCRIPTION_ID, subscriptionId)
+                }
+            }
+
+            val msgUri = context.contentResolver.insert(Telephony.Mms.Outbox.CONTENT_URI, msgValues)
+                ?: context.contentResolver.insert(Telephony.Mms.CONTENT_URI, msgValues)
+                ?: return@withContext MmsProviderInsertResult(
+                    null, threadId, emptyList(), false, "mms outbox insert null",
+                )
+            val mmsId = msgUri.lastPathSegment?.toLongOrNull()
+                ?: return@withContext MmsProviderInsertResult(
+                    null, threadId, emptyList(), false, "bad mms id",
+                )
+
+            recipients.forEach { insertAddr(mmsId, it, TYPE_TO) }
+
+            val partIds = mutableListOf<Long>()
+            if (body.isNotBlank()) {
+                insertTextPart(mmsId, body)?.let { partIds += it }
+            }
+            parts.forEachIndexed { index, part ->
+                if (part.contentType.startsWith("text/") && body.isNotBlank()) return@forEachIndexed
+                insertBinaryPart(mmsId, part, index)?.let { partIds += it }
+            }
+
+            MmsProviderInsertResult(mmsId, threadId, partIds, success = true)
+        } catch (t: Throwable) {
+            Log.w(TAG, "insertOutbox MMS failed", t)
+            MmsProviderInsertResult(null, null, emptyList(), false, t.message)
+        }
+    }
 
     override suspend fun insertInbox(
         address: String,
@@ -183,9 +257,11 @@ class TelephonyMmsWriterImpl(
     companion object {
         private const val TAG = "TelephonyMmsWriter"
         private const val MESSAGE_TYPE_RETRIEVE_CONF = 132 // 0x84
+        private const val MESSAGE_TYPE_SEND_REQ = 128 // 0x80
         private const val MMS_VERSION_1_2 = 0x12
         private const val PRIORITY_NORMAL = 129
         private const val CHARSET_UTF8 = 106
         private const val TYPE_FROM = 137 // 0x89
+        private const val TYPE_TO = 151 // 0x97
     }
 }

@@ -26,6 +26,7 @@ import com.srwalter.sms.model.MessageType
 import com.srwalter.sms.model.MmsPending
 import com.srwalter.sms.model.MmsPendingStatus
 import com.srwalter.sms.model.OutboundMessageDraft
+import com.srwalter.sms.model.OutboundMmsDraft
 import com.srwalter.sms.model.ThreadSummary
 import com.srwalter.sms.model.Direction
 import kotlinx.coroutines.flow.Flow
@@ -154,6 +155,15 @@ class DownloadMmsUseCaseTest {
                     subscriptionId: Int,
                     parts: List<AttachmentDraft>,
                 ) = MmsProviderInsertResult(100L, 200L, listOf(1L), true)
+
+                override suspend fun insertOutbox(
+                    recipients: List<String>,
+                    subject: String?,
+                    body: String,
+                    timestampMs: Long,
+                    subscriptionId: Int,
+                    parts: List<AttachmentDraft>,
+                ) = MmsProviderInsertResult(1L, 2L, emptyList(), true)
             },
             contactRepository = object : ContactRepository {
                 override suspend fun resolve(address: String): ResolvedContact? = null
@@ -195,6 +205,9 @@ class DownloadMmsUseCaseTest {
             calls++
             return result
         }
+
+        override suspend fun send(request: com.srwalter.sms.domain.ports.MmsSendRequest) =
+            com.srwalter.sms.domain.ports.MmsSendResult.Failed("n/a", false)
     }
 
     private class FakePendingRepo(initial: MmsPending) : MmsPendingRepository {
@@ -262,6 +275,12 @@ class DownloadMmsUseCaseTest {
             return m
         }
         override suspend fun upsertOutbound(msg: OutboundMessageDraft): Message = error("not used")
+        override suspend fun upsertOutboundMms(msg: OutboundMmsDraft): Message = error("not used")
+        override suspend fun updateMessageStatus(
+            messageId: Long,
+            status: MessageStatus,
+            providerMmsId: Long?,
+        ) = Unit
         override fun observeAttachmentsForThread(threadId: Long): Flow<List<Attachment>> = flowOf(emptyList())
         override suspend fun listAttachments(messageId: Long): List<Attachment> = emptyList()
         override suspend fun markRead(threadId: Long, read: Boolean) = Unit

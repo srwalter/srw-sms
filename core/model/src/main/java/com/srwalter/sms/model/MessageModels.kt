@@ -135,3 +135,19 @@ data class OutboundMessageDraft(
     val providerThreadId: Long? = null,
     val status: MessageStatus = MessageStatus.SENDING,
 )
+
+/** Outbound MMS (attachments and/or multi-recipient group). */
+data class OutboundMmsDraft(
+    val idempotencyKey: String,
+    /** Primary address for thread key (first recipient) or combined key. */
+    val address: String,
+    val recipients: List<String>,
+    val body: String,
+    val subject: String? = null,
+    val timestamp: Long,
+    val subscriptionId: Int = -1,
+    val providerMmsId: Long? = null,
+    val providerThreadId: Long? = null,
+    val status: MessageStatus = MessageStatus.SENDING,
+    val attachments: List<AttachmentDraft> = emptyList(),
+)

@@ -2,6 +2,10 @@ package com.srwalter.sms.ui
 
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -47,6 +51,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -59,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -469,14 +475,26 @@ fun ThreadDetailScreen(
     val attachments by viewModel.attachments(threadId).collectAsState(initial = emptyList())
     val attachmentsByMessage = remember(attachments) { attachments.groupBy { it.messageId } }
     val thread by viewModel.thread(threadId).collectAsState(initial = null)
+    val context = LocalContext.current
     var replyText by remember(threadId) { mutableStateOf("") }
     var sending by remember(threadId) { mutableStateOf(false) }
+    val pendingAttachments = remember(threadId) { mutableStateListOf<Pair<String, String>>() }
     val segments = viewModel.segmentCount(replyText)
+    val sendFeedback by viewModel.sendFeedback.collectAsState()
+    val attachLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        copyUriToCache(context, uri)?.let { pendingAttachments.add(it) }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(thread?.displayName?.ifBlank { thread?.normalizedAddressKey } ?: "Thread")
+                    val title = thread?.displayName?.ifBlank { thread?.normalizedAddressKey } ?: "Thread"
+                    Text(
+                        text = if (thread?.isGroup == true) "Group · $title" else title,
+                    )
                 },
                 navigationIcon = {
                     FilledTonalIconButton(
@@ -504,11 +522,20 @@ fun ThreadDetailScreen(
                 onTextChange = { replyText = it },
                 segments = segments,
                 sending = sending,
-                enabled = thread != null && replyText.isNotBlank() && !sending,
+                attachmentCount = pendingAttachments.size,
+                onAttach = { attachLauncher.launch("image/*") },
+                enabled = thread != null &&
+                    (replyText.isNotBlank() || pendingAttachments.isNotEmpty()) &&
+                    !sending,
+                feedback = sendFeedback,
                 onSend = {
                     sending = true
-                    viewModel.replyInThread(threadId, replyText) { ok ->
-                        if (ok) replyText = ""
+                    val atts = pendingAttachments.toList()
+                    viewModel.replyInThread(threadId, replyText, atts) { ok ->
+                        if (ok) {
+                            replyText = ""
+                            pendingAttachments.clear()
+                        }
                         sending = false
                     }
                 },
@@ -548,6 +575,9 @@ fun ReplyBar(
     sending: Boolean,
     enabled: Boolean,
     onSend: () -> Unit,
+    attachmentCount: Int = 0,
+    onAttach: () -> Unit = {},
+    feedback: String? = null,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -557,10 +587,35 @@ fun ReplyBar(
             .testTag("reply_bar"),
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            if (attachmentCount > 0) {
+                Text(
+                    text = "$attachmentCount attachment(s) — will send as MMS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("reply_attachment_count"),
+                )
+            }
+            feedback?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.testTag("reply_send_feedback"),
+                )
+            }
             Row(
                 verticalAlignment = Alignment.Bottom,
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                OutlinedButton(
+                    onClick = onAttach,
+                    enabled = !sending,
+                    modifier = Modifier
+                        .padding(end = 4.dp)
+                        .testTag("reply_attach"),
+                ) {
+                    Text("+")
+                }
                 TextField(
                     value = text,
                     onValueChange = onTextChange,
@@ -582,7 +637,7 @@ fun ReplyBar(
                     Text(if (sending) "…" else "Send")
                 }
             }
-            if (segments > 1) {
+            if (segments > 1 && attachmentCount == 0) {
                 Text(
                     text = "$segments segments",
                     style = MaterialTheme.typography.labelSmall,
@@ -713,9 +768,20 @@ fun ComposeScreen(
     onSent: (Long?) -> Unit,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
     var address by remember { mutableStateOf(initialAddress) }
     var body by remember { mutableStateOf("") }
+    val pendingAttachments = remember { mutableStateListOf<Pair<String, String>>() }
     val segments = viewModel.segmentCount(body)
+    val sendFeedback by viewModel.sendFeedback.collectAsState()
+    val recipients = viewModel.parseRecipients(address)
+    val willMms = recipients.size > 1 || pendingAttachments.isNotEmpty()
+    val attachLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        copyUriToCache(context, uri)?.let { pendingAttachments.add(it) }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -728,9 +794,17 @@ fun ComposeScreen(
             TextField(
                 value = address,
                 onValueChange = { address = it },
-                label = { Text("To") },
+                label = { Text("To (comma-separated for group MMS)") },
                 modifier = Modifier.fillMaxWidth().testTag("compose_to"),
             )
+            if (recipients.size > 1) {
+                Text(
+                    text = "Group MMS · ${recipients.size} recipients",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 4.dp).testTag("compose_group_hint"),
+                )
+            }
             TextField(
                 value = body,
                 onValueChange = { body = it },
@@ -738,23 +812,85 @@ fun ComposeScreen(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("compose_body"),
                 minLines = 4,
             )
-            if (segments > 1) {
+            if (pendingAttachments.isNotEmpty()) {
+                Text(
+                    text = pendingAttachments.joinToString { File(it.first).name },
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 8.dp).testTag("compose_attachments"),
+                )
+            }
+            Row(modifier = Modifier.padding(top = 8.dp)) {
+                OutlinedButton(
+                    onClick = { attachLauncher.launch("image/*") },
+                    modifier = Modifier.testTag("compose_attach"),
+                ) {
+                    Text("Attach image")
+                }
+                if (pendingAttachments.isNotEmpty()) {
+                    TextButton(
+                        onClick = { pendingAttachments.clear() },
+                        modifier = Modifier.testTag("compose_clear_attachments"),
+                    ) {
+                        Text("Clear")
+                    }
+                }
+            }
+            if (willMms) {
+                Text(
+                    text = "Will send as MMS (mobile data required)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.padding(top = 4.dp).testTag("compose_mms_hint"),
+                )
+            } else if (segments > 1) {
                 Text(
                     text = "$segments segments",
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(top = 4.dp).testTag("segment_count"),
                 )
             }
+            sendFeedback?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 8.dp).testTag("compose_send_feedback"),
+                )
+            }
             Button(
                 onClick = {
-                    viewModel.sendSms(address, body) { threadId -> onSent(threadId) }
+                    viewModel.sendSms(address, body, pendingAttachments.toList()) { threadId ->
+                        onSent(threadId)
+                    }
                 },
                 modifier = Modifier.padding(top = 16.dp).testTag("compose_send"),
-                enabled = address.isNotBlank() && body.isNotBlank(),
+                enabled = address.isNotBlank() && (body.isNotBlank() || pendingAttachments.isNotEmpty()),
             ) {
-                Text("Send")
+                Text(if (willMms) "Send MMS" else "Send")
             }
         }
+    }
+}
+
+/** Copy a content URI into app cache for MMS part upload. Returns path to mime. */
+private fun copyUriToCache(context: android.content.Context, uri: Uri): Pair<String, String>? {
+    return try {
+        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+        var name = "attach_${System.currentTimeMillis()}"
+        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (c.moveToFirst() && idx >= 0) {
+                name = c.getString(idx)?.replace(Regex("[^A-Za-z0-9._-]"), "_") ?: name
+            }
+        }
+        val dir = File(context.cacheDir, "mms_out").apply { mkdirs() }
+        val out = File(dir, name)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            out.outputStream().use { input.copyTo(it) }
+        } ?: return null
+        out.absolutePath to mime
+    } catch (_: Exception) {
+        null
     }
 }
 
