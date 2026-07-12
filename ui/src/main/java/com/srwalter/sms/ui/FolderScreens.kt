@@ -481,6 +481,8 @@ fun ThreadDetailScreen(
     val context = LocalContext.current
     var replyText by remember(threadId) { mutableStateOf("") }
     var sending by remember(threadId) { mutableStateOf(false) }
+    var showRename by remember(threadId) { mutableStateOf(false) }
+    var renameDraft by remember(threadId) { mutableStateOf("") }
     val pendingAttachments = remember(threadId) { mutableStateListOf<Pair<String, String>>() }
     val segments = viewModel.segmentCount(replyText)
     val sendFeedback by viewModel.sendFeedback.collectAsState()
@@ -490,6 +492,46 @@ fun ThreadDetailScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         copyUriToCache(context, uri)?.let { pendingAttachments.add(it) }
     }
+    if (showRename) {
+        AlertDialog(
+            onDismissRequest = { showRename = false },
+            title = { Text("Rename group") },
+            text = {
+                TextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text("Group name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_group_field"),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.renameThread(threadId, renameDraft)
+                        showRename = false
+                    },
+                    modifier = Modifier.testTag("rename_group_save"),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row {
+                    if (thread?.hasCustomTitle == true) {
+                        TextButton(
+                            onClick = {
+                                viewModel.renameThread(threadId, null)
+                                showRename = false
+                            },
+                            modifier = Modifier.testTag("rename_group_reset"),
+                        ) { Text("Reset") }
+                    }
+                    TextButton(onClick = { showRename = false }) { Text("Cancel") }
+                }
+            },
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -497,6 +539,16 @@ fun ThreadDetailScreen(
                     val title = thread?.displayName?.ifBlank { thread?.normalizedAddressKey } ?: "Thread"
                     Text(
                         text = if (thread?.isGroup == true) "Group · $title" else title,
+                        modifier = if (thread?.isGroup == true) {
+                            Modifier
+                                .clickable {
+                                    renameDraft = thread?.displayName.orEmpty()
+                                    showRename = true
+                                }
+                                .testTag("thread_title_rename")
+                        } else {
+                            Modifier
+                        },
                     )
                 },
                 navigationIcon = {
@@ -514,6 +566,15 @@ fun ThreadDetailScreen(
                     }
                 },
                 actions = {
+                    if (thread?.isGroup == true) {
+                        TextButton(
+                            onClick = {
+                                renameDraft = thread?.displayName.orEmpty()
+                                showRename = true
+                            },
+                            modifier = Modifier.testTag("thread_rename"),
+                        ) { Text("Rename") }
+                    }
                     Button(onClick = { viewModel.notSpam(threadId) }) { Text("Not spam") }
                     Button(onClick = { viewModel.moveTo(threadId, Folder.SPAM) }) { Text("Spam") }
                 },

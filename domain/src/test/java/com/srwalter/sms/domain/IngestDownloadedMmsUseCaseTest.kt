@@ -210,6 +210,7 @@ class IngestDownloadedMmsUseCaseTest {
         override suspend fun deleteMessage(messageId: Long) = Unit
         override suspend fun deleteThread(threadId: Long) = Unit
         override suspend fun setFolderOverride(threadId: Long, folder: Folder?) = Unit
+        override suspend fun setThreadCustomTitle(threadId: Long, title: String?) = Unit
         override suspend fun recomputeThreadFolder(threadId: Long) = Unit
         override fun observeThreads(folder: Folder) = flowOf(emptyList<ThreadSummary>())
         override fun observeMessages(threadId: Long) = flowOf(emptyList<Message>())

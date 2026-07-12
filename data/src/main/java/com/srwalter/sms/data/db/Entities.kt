@@ -26,7 +26,13 @@ data class ThreadEntity(
     val folder_override: String? = null,
     val unread_count: Int = 0,
     val notification_muted_until_epoch_millis: Long? = null,
+    /** Auto-derived title (participants / address). */
     val display_name: String = "",
+    /**
+     * User-chosen group title. When non-null/non-blank, shown instead of [display_name]
+     * and not overwritten by contact refresh.
+     */
+    val custom_title: String? = null,
     val photo_uri: String? = null,
 )
 

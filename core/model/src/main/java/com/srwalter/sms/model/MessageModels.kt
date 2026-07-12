@@ -81,6 +81,8 @@ data class ThreadSummary(
     val unreadCount: Int = 0,
     val notificationMutedUntilEpochMillis: Long? = null,
     val displayName: String = "",
+    /** True when [displayName] is a user-set group title (not auto roster). */
+    val hasCustomTitle: Boolean = false,
     val photoUri: String? = null,
 )
 

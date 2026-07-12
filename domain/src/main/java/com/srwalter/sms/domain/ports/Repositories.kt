@@ -44,6 +44,12 @@ interface MessageRepository {
 
     suspend fun setFolderOverride(threadId: Long, folder: Folder?)
 
+    /**
+     * Set or clear a user-chosen group chat title.
+     * @param title blank/null clears the custom title and restores auto roster title.
+     */
+    suspend fun setThreadCustomTitle(threadId: Long, title: String?)
+
     suspend fun recomputeThreadFolder(threadId: Long)
 
     fun observeThreads(folder: Folder): Flow<List<ThreadSummary>>

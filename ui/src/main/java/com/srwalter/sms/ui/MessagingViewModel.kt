@@ -448,6 +448,13 @@ class MessagingViewModel @Inject constructor(
         }
     }
 
+    /** Rename a group chat (blank clears custom title). */
+    fun renameThread(threadId: Long, title: String?) {
+        viewModelScope.launch {
+            messageRepository.setThreadCustomTitle(threadId, title)
+        }
+    }
+
     fun addSpamRule(name: String, pattern: String, onError: (String?) -> Unit) {
         viewModelScope.launch {
             val result = spamRuleRepository.save(

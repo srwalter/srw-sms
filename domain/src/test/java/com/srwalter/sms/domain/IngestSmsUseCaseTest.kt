@@ -178,6 +178,7 @@ private class FakeMessageRepo : MessageRepository {
     override suspend fun deleteMessage(messageId: Long) {}
     override suspend fun deleteThread(threadId: Long) {}
     override suspend fun setFolderOverride(threadId: Long, folder: Folder?) {}
+    override suspend fun setThreadCustomTitle(threadId: Long, title: String?) {}
     override suspend fun recomputeThreadFolder(threadId: Long) {}
     override fun observeThreads(folder: Folder): Flow<List<ThreadSummary>> = flowOf(emptyList())
     override fun observeMessages(threadId: Long): Flow<List<Message>> = flowOf(emptyList())

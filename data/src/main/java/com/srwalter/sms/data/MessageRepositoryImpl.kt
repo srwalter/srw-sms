@@ -396,6 +396,35 @@ class MessageRepositoryImpl(
         }
     }
 
+    override suspend fun setThreadCustomTitle(threadId: Long, title: String?) {
+        val t = threads.getById(threadId) ?: return
+        val cleaned = title?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleaned != null) {
+            threads.update(
+                t.copy(
+                    custom_title = cleaned,
+                    display_name = cleaned, // keep in sync for older readers
+                ),
+            )
+        } else {
+            // Restore auto title from roster
+            val parts = participants.forThread(threadId)
+            val auto = if (t.is_group && parts.isNotEmpty()) {
+                parts.joinToString(", ") { p ->
+                    p.display_name_cache?.takeIf { it.isNotBlank() } ?: p.address
+                }
+            } else {
+                t.normalized_address_key.substringBefore('\u001F').ifBlank { t.display_name }
+            }
+            threads.update(
+                t.copy(
+                    custom_title = null,
+                    display_name = auto.ifBlank { t.display_name },
+                ),
+            )
+        }
+    }
+
     override suspend fun recomputeThreadFolder(threadId: Long) {
         val t = threads.getById(threadId) ?: return
         val parts = participants.forThread(threadId).map { it.toModel() }
@@ -887,13 +916,19 @@ class MessageRepositoryImpl(
         )
         val t = threads.getById(threadId) ?: return
         if (t.is_group) {
-            // Group title: join known names / addresses (don't overwrite with one contact).
-            val parts = participants.forThread(threadId)
-            val title = parts.joinToString(", ") { p ->
-                p.display_name_cache?.takeIf { it.isNotBlank() } ?: p.address
+            val photo = participants.forThread(threadId)
+                .firstOrNull { it.photo_uri_cache != null }?.photo_uri_cache
+            if (!t.custom_title.isNullOrBlank()) {
+                // User-renamed group: keep custom title, still refresh photo
+                threads.update(t.copy(photo_uri = photo ?: t.photo_uri))
+            } else {
+                // Group title: join known names / addresses
+                val parts = participants.forThread(threadId)
+                val title = parts.joinToString(", ") { p ->
+                    p.display_name_cache?.takeIf { it.isNotBlank() } ?: p.address
+                }
+                threads.update(t.copy(display_name = title.ifBlank { t.display_name }, photo_uri = photo))
             }
-            val photo = parts.firstOrNull { it.photo_uri_cache != null }?.photo_uri_cache
-            threads.update(t.copy(display_name = title.ifBlank { t.display_name }, photo_uri = photo))
         } else {
             threads.update(
                 t.copy(
@@ -950,22 +985,26 @@ class MessageRepositoryImpl(
             }
             if (changed || t.is_group) {
                 val fresh = participants.forThread(t.id)
-                val title = if (t.is_group) {
-                    fresh.joinToString(", ") { p ->
-                        p.display_name_cache?.takeIf { it.isNotBlank() } ?: p.address
-                    }
-                } else {
-                    fresh.firstOrNull { it.contact_id != null }?.display_name_cache
-                        ?: fresh.firstOrNull()?.display_name_cache
-                        ?: t.display_name
-                }
                 val photo = fresh.firstOrNull { it.photo_uri_cache != null }?.photo_uri_cache
-                threads.update(
-                    t.copy(
-                        display_name = title.ifBlank { t.display_name },
-                        photo_uri = photo,
-                    ),
-                )
+                if (!t.custom_title.isNullOrBlank()) {
+                    threads.update(t.copy(photo_uri = photo ?: t.photo_uri))
+                } else {
+                    val title = if (t.is_group) {
+                        fresh.joinToString(", ") { p ->
+                            p.display_name_cache?.takeIf { it.isNotBlank() } ?: p.address
+                        }
+                    } else {
+                        fresh.firstOrNull { it.contact_id != null }?.display_name_cache
+                            ?: fresh.firstOrNull()?.display_name_cache
+                            ?: t.display_name
+                    }
+                    threads.update(
+                        t.copy(
+                            display_name = title.ifBlank { t.display_name },
+                            photo_uri = photo,
+                        ),
+                    )
+                }
                 recomputeThreadFolder(t.id)
                 updated++
             }
