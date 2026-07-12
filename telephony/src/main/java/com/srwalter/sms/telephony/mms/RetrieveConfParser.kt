@@ -335,20 +335,27 @@ class RetrieveConfParser : MmsPduParser {
     private fun skipContentTypeValue(bytes: ByteArray, start: Int): Int =
         readContentTypeValue(bytes, start).second
 
+    /**
+     * WSP well-known content types (WAP-230 Table 40 / AOSP PduContentTypes).
+     * Short-integer form is (code | 0x80), e.g. 0xB3 → code 0x33 = multipart.related.
+     */
     private fun wellKnownMime(code: Int): String? = when (code) {
         0x00 -> "*/*"
+        0x02 -> "text/html"
         0x03 -> "text/plain"
-        0x04 -> "text/html"
+        0x07 -> "text/x-vCard"
+        0x1C -> "image/*"
         0x1D -> "image/gif"
         0x1E -> "image/jpeg"
         0x1F -> "image/tiff"
         0x20 -> "image/png"
         0x21 -> "image/vnd.wap.wbmp"
-        0x22 -> "application/vnd.wap.multipart.mixed"
-        0x23 -> "application/vnd.wap.multipart.related"
-        0x24 -> "application/vnd.wap.multipart.alternative"
-        0x29 -> "application/smil"
-        0x2A -> "image/svg+xml"
+        0x22 -> "application/vnd.wap.multipart.*"
+        0x23 -> "application/vnd.wap.multipart.mixed"
+        0x24 -> "application/vnd.wap.multipart.form-data"
+        0x26 -> "application/vnd.wap.multipart.alternative"
+        0x33 -> "application/vnd.wap.multipart.related"
+        0x3E -> "application/vnd.wap.mms-message"
         else -> null
     }
 

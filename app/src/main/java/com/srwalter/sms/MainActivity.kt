@@ -56,6 +56,8 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var db: SrwSmsDatabase
     @Inject lateinit var gates: ProviderWriteGates
     @Inject lateinit var spamClassifier: SpamClassifier
+    @Inject lateinit var mmsPduParser: com.srwalter.sms.domain.ports.MmsPduParser
+    @Inject lateinit var mmsPartFileWriter: com.srwalter.sms.domain.ports.MmsPartFileWriter
 
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var contactRefresh: ContactRefreshCoordinator? = null
@@ -82,6 +84,16 @@ class MainActivity : ComponentActivity() {
         }
         activityScope.launch {
             runCatching { messageRepository.rekeyAndMergeDuplicateThreads() }
+            // Re-parse saved RetrieveConf PDUs for messages stuck on "(attachment)"
+            runCatching {
+                val n = com.srwalter.sms.telephony.mms.MmsPduRepair(
+                    this@MainActivity,
+                    messageRepository,
+                    mmsPduParser,
+                    mmsPartFileWriter,
+                ).repairPlaceholderMessages()
+                if (n > 0) android.util.Log.i("MainActivity", "repaired $n MMS placeholder(s)")
+            }
             // PR16: opportunistic reconcile + orphan GC
             runCatching { ReconcileWorker.enqueue(this@MainActivity) }
         }

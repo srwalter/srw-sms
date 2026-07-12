@@ -5,10 +5,45 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.Base64
 
 class RetrieveConfParserTest {
 
     private val parser = RetrieveConfParser()
+
+    /**
+     * Real AT&T RetrieveConf captured from device (group text MMS, body "Yes lol").
+     * Previously mis-parsed as a 21-byte application/smil stub → UI showed "(attachment)".
+     */
+    @Test
+    fun realCarrierGroupTextMms_extractsSmilAndBody() {
+        val b64 =
+            "jISYRTJOMTAwNjkwNzEyMDA1MzAyMTAwMDY5MDAwMTEwMDAxAI2RlxjqKzE1MDIzMTkwMjE4L1RZUEU9UExNTgCXGOorMTUwMjI2NTY1MDIvVFlQRT1QTE1OAIqAj4GQgYkYgCsxMjcwMjE3MzI2Mi9UWVBFPVBMTU4AizA3MTIwMDUzMDIxMDAwNjkwMDAxMQCFBGpS5W6GgZmAmk9rAIQbs4o8c21pbD4AiWFwcGxpY2F0aW9uL3NtaWwAAi+BSBthcHBsaWNhdGlvbi9zbWlsAIVzbWlsLnhtbADAIjxzbWlsPgCOc21pbC54bWwAPHNtaWw+PGhlYWQ+PGxheW91dD48cm9vdC1sYXlvdXQvPjxyZWdpb24gaWQ9IlRleHQiIHRvcD0iMCIgbGVmdD0iMCIgaGVpZ2h0PSIxMDAlIiB3aWR0aD0iMTAwJSIvPjwvbGF5b3V0PjwvaGVhZD48Ym9keT48cGFyIGR1cj0iNTAwMG1zIj48dGV4dCBzcmM9InRleHQwMDAwMDEudHh0IiByZWdpb249IlRleHQiIC8+PC9wYXI+PC9ib2R5Pjwvc21pbD4zBxODhXRleHQwMDAwMDEudHh0AIHqwCI8dGV4dDAwMDAwMT4AjnRleHQwMDAwMDEudHh0AFllcyBsb2w="
+        val pdu = Base64.getDecoder().decode(b64)
+        val parsed = parser.parseRetrieveConf(pdu)
+        val summary = parsed.parts.map { "${it.contentType}:${it.data.size}:${it.data.toString(Charsets.UTF_8).take(40)}" }
+        assertTrue("from should be present: ${parsed.fromAddress}", !parsed.fromAddress.isNullOrBlank())
+        assertTrue(
+            "expected real SMIL XML, got $summary",
+            parsed.parts.any {
+                it.contentType.contains("smil", ignoreCase = true) &&
+                    it.data.toString(Charsets.UTF_8).contains("<smil", ignoreCase = true)
+            },
+        )
+        assertTrue(
+            "expected text body 'Yes lol', got $summary",
+            parsed.parts.any {
+                it.contentType.startsWith("text/") &&
+                    it.data.toString(Charsets.UTF_8).contains("Yes lol")
+            },
+        )
+        assertTrue(
+            "must not keep 21-byte junk smil only: $summary",
+            parsed.parts.none {
+                it.contentType.contains("smil") && it.data.size < 40
+            },
+        )
+    }
 
     @Test
     fun roundTrip_sendReqMultipart_extractsTextAndJpeg() {

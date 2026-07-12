@@ -97,6 +97,21 @@ interface MessageRepository {
 
     /** Messages still needing a provider dual-write. */
     suspend fun listNeedingProviderSync(): List<Message>
+
+    /**
+     * MMS rows whose body is only a placeholder (failed part parse). Used to re-attach
+     * media after re-parsing a saved RetrieveConf PDU.
+     */
+    suspend fun listPlaceholderMms(): List<Message>
+
+    /**
+     * Replace body + attachments for a message (repair path after improved PDU parse).
+     */
+    suspend fun replaceMessageBodyAndAttachments(
+        messageId: Long,
+        body: String,
+        attachments: List<com.srwalter.sms.model.AttachmentDraft>,
+    )
 }
 
 /**

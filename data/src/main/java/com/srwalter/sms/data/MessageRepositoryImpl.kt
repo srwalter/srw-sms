@@ -689,6 +689,41 @@ class MessageRepositoryImpl(
     override suspend fun listNeedingProviderSync(): List<Message> =
         messages.needingProviderSync().map { it.toModel() }
 
+    override suspend fun listPlaceholderMms(): List<Message> =
+        messages.listPlaceholderMms().map { it.toModel() }
+
+    override suspend fun replaceMessageBodyAndAttachments(
+        messageId: Long,
+        body: String,
+        attachments: List<com.srwalter.sms.model.AttachmentDraft>,
+    ) {
+        val msg = messages.getById(messageId) ?: return
+        // Drop old part files that are not reused
+        val oldPaths = this.attachments.listForMessage(messageId).map { it.local_path }.toSet()
+        val newPaths = attachments.map { it.localPath }.toSet()
+        oldPaths.filter { it !in newPaths }.forEach { path ->
+            runCatching { File(path).delete() }
+        }
+        this.attachments.deleteForMessage(messageId)
+        if (attachments.isNotEmpty()) {
+            this.attachments.insertAll(
+                attachments.map { a ->
+                    AttachmentEntity(
+                        message_id = messageId,
+                        part_index = a.partIndex,
+                        content_type = a.contentType,
+                        file_name = a.fileName,
+                        local_path = a.localPath,
+                        size_bytes = a.sizeBytes,
+                        provider_part_id = a.providerPartId,
+                    )
+                },
+            )
+        }
+        messages.update(msg.copy(body = body.ifBlank { msg.body }))
+        recomputeThreadFolder(msg.thread_id)
+    }
+
     private suspend fun ensureThread(
         addressKey: String,
         address: String,

@@ -215,4 +215,12 @@ private class FakeMessageRepo : MessageRepository {
     override suspend fun listAllAttachmentLocalPaths(): List<String> = emptyList()
 
     override suspend fun listNeedingProviderSync(): List<Message> = emptyList()
+
+    override suspend fun listPlaceholderMms(): List<Message> = emptyList()
+
+    override suspend fun replaceMessageBodyAndAttachments(
+        messageId: Long,
+        body: String,
+        attachments: List<com.srwalter.sms.model.AttachmentDraft>,
+    ) = Unit
 }

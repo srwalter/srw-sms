@@ -126,6 +126,13 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE needs_provider_sync = 1")
     suspend fun needingProviderSync(): List<MessageEntity>
 
+    @Query(
+        "SELECT * FROM messages WHERE type = 'MMS' AND body IN " +
+            "('(attachment)', '(image)', '(media)', '(MMS)') " +
+            "ORDER BY timestamp DESC",
+    )
+    suspend fun listPlaceholderMms(): List<MessageEntity>
+
     @Query("UPDATE messages SET thread_id = :newThreadId WHERE thread_id = :oldThreadId")
     suspend fun reassignThread(oldThreadId: Long, newThreadId: Long)
 }

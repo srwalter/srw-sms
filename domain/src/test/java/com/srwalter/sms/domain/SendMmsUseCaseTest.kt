@@ -205,5 +205,11 @@ class SendMmsUseCaseTest {
         override suspend fun refreshContactLinks(resolve: suspend (String) -> ResolvedContact?) = 0
         override suspend fun listAllAttachmentLocalPaths() = emptyList<String>()
         override suspend fun listNeedingProviderSync() = emptyList<Message>()
+        override suspend fun listPlaceholderMms() = emptyList<Message>()
+        override suspend fun replaceMessageBodyAndAttachments(
+            messageId: Long,
+            body: String,
+            attachments: List<AttachmentDraft>,
+        ) = Unit
     }
 }
