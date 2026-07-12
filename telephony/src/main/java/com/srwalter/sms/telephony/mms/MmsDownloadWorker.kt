@@ -64,11 +64,9 @@ class MmsDownloadWorker(
         const val KEY_FORCE = "force"
 
         fun enqueue(context: Context, pendingId: Long, force: Boolean = false) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-            val req = OneTimeWorkRequestBuilder<MmsDownloadWorker>()
-                .setConstraints(constraints)
+            // Manual/force: no network constraint so WorkManager does not sit idle when
+            // CONNECTED is flaky; transport itself requires MMS/cellular.
+            val builder = OneTimeWorkRequestBuilder<MmsDownloadWorker>()
                 .setInputData(
                     workDataOf(
                         KEY_PENDING_ID to pendingId,
@@ -76,11 +74,17 @@ class MmsDownloadWorker(
                     ),
                 )
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                .build()
+            if (!force) {
+                builder.setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build(),
+                )
+            }
             WorkManager.getInstance(context).enqueueUniqueWork(
                 "mms_download_$pendingId",
                 if (force) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
-                req,
+                builder.build(),
             )
         }
 

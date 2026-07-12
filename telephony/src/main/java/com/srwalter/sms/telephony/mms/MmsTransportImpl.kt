@@ -44,13 +44,16 @@ class MmsTransportImpl(
     private val autoRetrieveOnRoaming: Boolean = false,
 ) : MmsTransport {
 
-    override suspend fun download(pending: MmsPending): MmsDownloadResult = withContext(Dispatchers.IO) {
+    override suspend fun download(
+        pending: MmsPending,
+        allowRoaming: Boolean,
+    ): MmsDownloadResult = withContext(Dispatchers.IO) {
         val policy = MmsContentLocationPolicy.validate(pending.contentLocation)
         if (!policy.allowed) {
             return@withContext MmsDownloadResult.Failed("url_rejected:${policy.reason}", retryable = false)
         }
 
-        if (isRoaming(pending.subscriptionId) && !autoRetrieveOnRoaming) {
+        if (isRoaming(pending.subscriptionId) && !autoRetrieveOnRoaming && !allowRoaming) {
             return@withContext MmsDownloadResult.NeedsUserConfirm("roaming_confirm_required")
         }
 

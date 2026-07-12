@@ -352,9 +352,45 @@ class MessagingViewModel @Inject constructor(
         }
     }
 
-    /** Manual retrieve for a pending notification (uses force so feature-flag gating is skipped when enabled UI is shown). */
+    private val _mmsDownloadInFlight = MutableStateFlow<Set<Long>>(emptySet())
+    val mmsDownloadInFlight: StateFlow<Set<Long>> = _mmsDownloadInFlight.asStateFlow()
+
+    private val _mmsDownloadFeedback = MutableStateFlow<String?>(null)
+    val mmsDownloadFeedback: StateFlow<String?> = _mmsDownloadFeedback.asStateFlow()
+
+    fun clearMmsDownloadFeedback() {
+        _mmsDownloadFeedback.value = null
+    }
+
+    /**
+     * Manual retrieve: runs immediately (not only WorkManager) so the Download button
+     * updates status even when the background worker is delayed or constrained.
+     */
     fun requestMmsDownload(pendingId: Long) {
-        mmsDownloadGateway.get().enqueueDownload(pendingId, force = true)
+        if (pendingId in _mmsDownloadInFlight.value) return
+        viewModelScope.launch {
+            _mmsDownloadInFlight.value = _mmsDownloadInFlight.value + pendingId
+            _mmsDownloadFeedback.value = "Downloading #$pendingId…"
+            try {
+                // Best-effort mark so UI flips immediately if worker path is slow
+                mmsPendingRepository.updateStatus(
+                    pendingId,
+                    MmsPendingStatus.DOWNLOADING,
+                    detail = "user_requested",
+                )
+                val msg = mmsDownloadGateway.get().downloadNow(pendingId, force = true)
+                _mmsDownloadFeedback.value = msg
+            } catch (t: Throwable) {
+                _mmsDownloadFeedback.value = "Error: ${t.message ?: t::class.java.simpleName}"
+                mmsPendingRepository.updateStatus(
+                    pendingId,
+                    MmsPendingStatus.FAILED,
+                    detail = t.message ?: "download_error",
+                )
+            } finally {
+                _mmsDownloadInFlight.value = _mmsDownloadInFlight.value - pendingId
+            }
+        }
     }
 
     private suspend fun promoteDisabledMmsAndScheduleDownloads() {

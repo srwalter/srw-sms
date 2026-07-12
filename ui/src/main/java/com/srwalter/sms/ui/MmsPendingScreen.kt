@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -37,6 +38,8 @@ fun MmsPendingScreen(
 ) {
     val enabled by viewModel.mmsEnabled.collectAsState()
     val pending by viewModel.mmsPending.collectAsState()
+    val inFlight by viewModel.mmsDownloadInFlight.collectAsState()
+    val feedback by viewModel.mmsDownloadFeedback.collectAsState()
     Scaffold(
         topBar = {
             TopAppBar(
@@ -56,7 +59,7 @@ fun MmsPendingScreen(
         ) {
             Text(
                 text = "Network access is used only to transfer MMS through your mobile carrier. " +
-                    "No analytics or message upload.",
+                    "No analytics or message upload. Downloads need mobile data (not Wi‑Fi only).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -95,6 +98,16 @@ fun MmsPendingScreen(
                         .testTag("mms_mobile_data_cta"),
                 )
             }
+            feedback?.let { msg ->
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(top = 12.dp)
+                        .testTag("mms_download_feedback"),
+                )
+            }
             Text(
                 text = "Pending MMS (${pending.size})",
                 style = MaterialTheme.typography.titleSmall,
@@ -112,6 +125,8 @@ fun MmsPendingScreen(
                         MmsPendingRow(
                             item = item,
                             mmsEnabled = enabled,
+                            downloading = item.id in inFlight ||
+                                item.status == MmsPendingStatus.DOWNLOADING,
                             onDownload = { viewModel.requestMmsDownload(item.id) },
                         )
                     }
@@ -125,16 +140,14 @@ fun MmsPendingScreen(
 private fun MmsPendingRow(
     item: MmsPending,
     mmsEnabled: Boolean,
+    downloading: Boolean,
     onDownload: () -> Unit,
 ) {
     val whenText = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
         .format(Date(item.receivedAtEpochMs))
-    val canDownload = mmsEnabled && item.status in setOf(
-        MmsPendingStatus.PENDING,
-        MmsPendingStatus.WAITING_FOR_MOBILE_DATA,
-        MmsPendingStatus.FAILED,
-        MmsPendingStatus.DISABLED,
-    )
+    // Always allow retry except fully ingested downloads (message already in a thread).
+    val fullyDone = item.status == MmsPendingStatus.DOWNLOADED && item.messageId != null
+    val canDownload = mmsEnabled && !fullyDone && !downloading
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -158,7 +171,7 @@ private fun MmsPendingRow(
                 text = if (item.messageId != null) {
                     "In conversation (message #${item.messageId})"
                 } else {
-                    "Downloaded — open the conversation after ingest finishes"
+                    "File saved — tap Download to finish importing into the conversation"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -174,18 +187,36 @@ private fun MmsPendingRow(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (canDownload) {
+        if (downloading) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .testTag("mms_download_progress_${item.id}"),
+            )
+            Text(
+                text = "Downloading… (needs mobile data; may take up to 2 minutes)",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        } else if (canDownload) {
             OutlinedButton(
                 onClick = onDownload,
                 modifier = Modifier
                     .padding(top = 6.dp)
                     .testTag("mms_download_${item.id}"),
             ) {
-                Text(if (item.status == MmsPendingStatus.FAILED) "Retry download" else "Download")
+                Text(
+                    when (item.status) {
+                        MmsPendingStatus.FAILED -> "Retry download"
+                        MmsPendingStatus.DOWNLOADED -> "Finish import"
+                        else -> "Download"
+                    },
+                )
             }
-        } else if (item.status == MmsPendingStatus.DOWNLOADING) {
+        } else if (!mmsEnabled) {
             Text(
-                text = "Downloading…",
+                text = "Enable MMS retrieve above to download",
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(top = 4.dp),
             )

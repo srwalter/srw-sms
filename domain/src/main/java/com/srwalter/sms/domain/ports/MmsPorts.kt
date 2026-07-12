@@ -122,5 +122,8 @@ sealed class MmsDownloadResult {
 }
 
 interface MmsTransport {
-    suspend fun download(pending: MmsPending): MmsDownloadResult
+    /**
+     * @param allowRoaming when true (user tapped Download), skip the roaming confirm gate.
+     */
+    suspend fun download(pending: MmsPending, allowRoaming: Boolean = false): MmsDownloadResult
 }

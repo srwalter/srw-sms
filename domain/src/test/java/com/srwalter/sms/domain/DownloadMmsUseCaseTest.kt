@@ -191,7 +191,7 @@ class DownloadMmsUseCaseTest {
         private val result: MmsDownloadResult,
     ) : MmsTransport {
         var calls = 0
-        override suspend fun download(pending: MmsPending): MmsDownloadResult {
+        override suspend fun download(pending: MmsPending, allowRoaming: Boolean): MmsDownloadResult {
             calls++
             return result
         }

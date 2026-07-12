@@ -53,7 +53,8 @@ class DownloadMmsUseCase(
 
         pendingRepository.markDownloading(pendingId)
         val refreshed = pendingRepository.getById(pendingId) ?: pending
-        val result = transport.download(refreshed)
+        // force (manual Download button) counts as user confirmation for roaming.
+        val result = transport.download(refreshed, allowRoaming = force)
 
         when (result) {
             is MmsDownloadResult.Ok -> {
