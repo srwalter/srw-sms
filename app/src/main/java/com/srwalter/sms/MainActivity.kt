@@ -85,14 +85,16 @@ class MainActivity : ComponentActivity() {
         activityScope.launch {
             runCatching { messageRepository.rekeyAndMergeDuplicateThreads() }
             // Re-parse saved RetrieveConf PDUs for messages stuck on "(attachment)"
-            runCatching {
+            try {
                 val n = com.srwalter.sms.telephony.mms.MmsPduRepair(
                     this@MainActivity,
                     messageRepository,
                     mmsPduParser,
                     mmsPartFileWriter,
                 ).repairPlaceholderMessages()
-                if (n > 0) android.util.Log.i("MainActivity", "repaired $n MMS placeholder(s)")
+                android.util.Log.i("MainActivity", "MMS placeholder repair: $n fixed")
+            } catch (t: Throwable) {
+                android.util.Log.e("MainActivity", "MMS placeholder repair failed", t)
             }
             // PR16: opportunistic reconcile + orphan GC
             runCatching { ReconcileWorker.enqueue(this@MainActivity) }
