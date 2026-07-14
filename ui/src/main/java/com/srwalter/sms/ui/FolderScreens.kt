@@ -253,12 +253,32 @@ fun FolderShell(
     val importProgress by viewModel.importProgress.collectAsState()
     val showImportDialog by viewModel.showImportDialog.collectAsState()
     val selectedLimit by viewModel.selectedImportLimit.collectAsState()
+    val showClearSpamDialog by viewModel.showClearSpamDialog.collectAsState()
     if (showImportDialog) {
         ImportHistoryDialog(
             selectedLimit = selectedLimit,
             onSelect = viewModel::selectImportLimit,
             onConfirm = viewModel::confirmImport,
             onSkip = viewModel::skipImport,
+        )
+    }
+    if (showClearSpamDialog) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissClearSpamDialog,
+            title = { Text("Delete all spam") },
+            text = { Text("This will permanently delete all conversations in the Spam folder.") },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::clearAllSpam,
+                    modifier = Modifier.testTag("clear_spam_confirm"),
+                ) { Text("Delete all") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::dismissClearSpamDialog,
+                    modifier = Modifier.testTag("clear_spam_cancel"),
+                ) { Text("Cancel") }
+            },
         )
     }
     threadMenu?.let { target ->
@@ -326,10 +346,12 @@ fun FolderShell(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        if (folder == Folder.ARCHIVE) "Archive" else "srw-sms",
-                        modifier = Modifier.testTag("folder_title"),
-                    )
+                    val title = when (folder) {
+                        Folder.ARCHIVE -> "Archive"
+                        Folder.SPAM -> "Spam"
+                        else -> "srw-sms"
+                    }
+                    Text(title, modifier = Modifier.testTag("folder_title"))
                 },
                 navigationIcon = {
                     if (folder == Folder.ARCHIVE) {
@@ -348,6 +370,12 @@ fun FolderShell(
                     }
                 },
                 actions = {
+                    if (folder == Folder.SPAM && threads.isNotEmpty()) {
+                        TextButton(
+                            onClick = viewModel::showClearSpamDialog,
+                            modifier = Modifier.testTag("clear_spam"),
+                        ) { Text("Delete all") }
+                    }
                     IconButton(
                         onClick = { menuExpanded = true },
                         modifier = Modifier.testTag("overflow_menu"),

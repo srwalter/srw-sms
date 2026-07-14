@@ -371,6 +371,13 @@ class MessageRepositoryImpl(
         threads.delete(threadId)
     }
 
+    override suspend fun deleteAllThreads(folder: Folder) {
+        val threadList = threads.getAllByFolder(folder.name)
+        for (t in threadList) {
+            deleteThread(t.id)
+        }
+    }
+
     /** @return true if provider accepted the delete (or row already gone without error). */
     private fun bestEffortDeleteProviderSms(providerId: Long): Boolean {
         val ctx = appContext ?: return false

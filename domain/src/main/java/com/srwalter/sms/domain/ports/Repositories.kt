@@ -40,6 +40,9 @@ interface MessageRepository {
 
     suspend fun deleteMessage(messageId: Long)
 
+    /** Delete all conversations in [folder]. */
+    suspend fun deleteAllThreads(folder: Folder)
+
     suspend fun deleteThread(threadId: Long)
 
     suspend fun setFolderOverride(threadId: Long, folder: Folder?)

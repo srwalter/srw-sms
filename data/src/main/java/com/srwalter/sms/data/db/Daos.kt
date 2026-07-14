@@ -34,6 +34,9 @@ interface ThreadDao {
     @Query("SELECT * FROM threads")
     suspend fun getAll(): List<ThreadEntity>
 
+    @Query("SELECT * FROM threads WHERE folder = :folder ORDER BY last_message_timestamp DESC")
+    suspend fun getAllByFolder(folder: String): List<ThreadEntity>
+
     @Query("DELETE FROM threads WHERE id = :id")
     suspend fun delete(id: Long)
 }

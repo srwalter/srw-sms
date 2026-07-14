@@ -184,6 +184,7 @@ class SendMmsUseCaseTest {
         override suspend fun markMessageRead(messageId: Long, read: Boolean) = Unit
         override suspend fun deleteMessage(messageId: Long) = Unit
         override suspend fun deleteThread(threadId: Long) = Unit
+        override suspend fun deleteAllThreads(folder: com.srwalter.sms.model.Folder) = Unit
         override suspend fun setFolderOverride(threadId: Long, folder: Folder?) = Unit
         override suspend fun setThreadCustomTitle(threadId: Long, title: String?) = Unit
         override suspend fun recomputeThreadFolder(threadId: Long) = Unit

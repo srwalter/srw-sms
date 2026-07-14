@@ -144,6 +144,9 @@ class MessagingViewModel @Inject constructor(
     private val _spamTestResult = MutableStateFlow<String?>(null)
     val spamTestResult: StateFlow<String?> = _spamTestResult.asStateFlow()
 
+    private val _showClearSpamDialog = MutableStateFlow(false)
+    val showClearSpamDialog: StateFlow<Boolean> = _showClearSpamDialog.asStateFlow()
+
     /**
      * False until the first Room emission for the default folder query completes.
      * UI shows a splash instead of a false empty state during the cold-start gap.
@@ -511,6 +514,21 @@ class MessagingViewModel @Inject constructor(
     fun renameThread(threadId: Long, title: String?) {
         viewModelScope.launch {
             messageRepository.setThreadCustomTitle(threadId, title)
+        }
+    }
+
+    fun showClearSpamDialog() {
+        _showClearSpamDialog.value = true
+    }
+
+    fun dismissClearSpamDialog() {
+        _showClearSpamDialog.value = false
+    }
+
+    fun clearAllSpam() {
+        _showClearSpamDialog.value = false
+        viewModelScope.launch {
+            messageRepository.deleteAllThreads(Folder.SPAM)
         }
     }
 

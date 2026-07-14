@@ -177,6 +177,7 @@ private class FakeMessageRepo : MessageRepository {
     override suspend fun markMessageRead(messageId: Long, read: Boolean) {}
     override suspend fun deleteMessage(messageId: Long) {}
     override suspend fun deleteThread(threadId: Long) {}
+    override suspend fun deleteAllThreads(folder: com.srwalter.sms.model.Folder) {}
     override suspend fun setFolderOverride(threadId: Long, folder: Folder?) {}
     override suspend fun setThreadCustomTitle(threadId: Long, title: String?) {}
     override suspend fun recomputeThreadFolder(threadId: Long) {}
