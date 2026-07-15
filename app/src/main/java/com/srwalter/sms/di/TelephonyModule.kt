@@ -21,12 +21,14 @@ import com.srwalter.sms.domain.ports.MmsPendingRepository
 import com.srwalter.sms.domain.ports.MmsTransport
 import com.srwalter.sms.domain.ports.NotificationPrefsRepository
 import com.srwalter.sms.domain.ports.Notifier
+import com.srwalter.sms.domain.ports.PendingNotificationRepository
 import com.srwalter.sms.domain.ports.RateLimitStore
 import com.srwalter.sms.domain.ports.SmsRoleController
 import com.srwalter.sms.domain.ports.SpamRuleRepository
 import com.srwalter.sms.domain.ports.TelephonyMmsWriter
 import com.srwalter.sms.domain.ports.TelephonySmsWriter
 import com.srwalter.sms.telephony.ContactRepositoryImpl
+import com.srwalter.sms.telephony.PendingNotificationCoordinator
 import com.srwalter.sms.telephony.SmsRoleControllerImpl
 import com.srwalter.sms.telephony.SmsSender
 import com.srwalter.sms.telephony.SystemNotifier
@@ -83,12 +85,40 @@ object TelephonyModule {
 
     @Provides
     @Singleton
+    fun providePendingNotificationCoordinator(
+        @ApplicationContext context: Context,
+        pendingRepo: PendingNotificationRepository,
+        messageRepository: MessageRepository,
+        policyEngine: NotificationPolicyEngine,
+    ): PendingNotificationCoordinator =
+        PendingNotificationCoordinator(
+            context = context,
+            repository = pendingRepo,
+            messageRepository = messageRepository,
+            policyEngine = policyEngine,
+            launchIntentFactory = { threadId ->
+                android.content.Intent(context, MainActivity::class.java).apply {
+                    action = SystemNotifier.ACTION_OPEN_THREAD
+                    putExtra(SystemNotifier.EXTRA_THREAD_ID, threadId)
+                    flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+            },
+        )
+
+    @Provides
+    @Singleton
     fun provideNotifier(
         @ApplicationContext context: Context,
         policyEngine: NotificationPolicyEngine,
+        pendingRepo: PendingNotificationRepository,
+        coordinator: PendingNotificationCoordinator,
     ): Notifier = SystemNotifier(
         context = context,
         policyEngine = policyEngine,
+        pendingRepo = pendingRepo,
+        coordinator = coordinator,
         launchIntentFactory = { threadId ->
             android.content.Intent(context, MainActivity::class.java).apply {
                 action = SystemNotifier.ACTION_OPEN_THREAD

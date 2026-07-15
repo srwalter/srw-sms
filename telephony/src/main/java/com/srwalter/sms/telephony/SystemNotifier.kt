@@ -13,6 +13,7 @@ import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import com.srwalter.sms.domain.NotificationPolicyEngine
 import com.srwalter.sms.domain.ports.Notifier
+import com.srwalter.sms.domain.ports.PendingNotificationRepository
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.Message
 import com.srwalter.sms.model.ThreadSummary
@@ -29,6 +30,8 @@ import java.util.concurrent.Executors
 class SystemNotifier(
     private val context: Context,
     private val policyEngine: NotificationPolicyEngine,
+    private val pendingRepo: PendingNotificationRepository,
+    private val coordinator: PendingNotificationCoordinator?,
     private val launchIntentFactory: (threadId: Long) -> Intent,
 ) : Notifier {
 
@@ -45,7 +48,22 @@ class SystemNotifier(
     override fun onNewMessage(thread: ThreadSummary, message: Message, folder: Folder) {
         scope.launch {
             try {
-                postLocked(thread, message, folder)
+                val decision = policyEngine.decide(
+                    folder = folder,
+                    threadId = thread.id,
+                    mutedUntilEpochMillis = thread.notificationMutedUntilEpochMillis,
+                    nowWallClockMillis = System.currentTimeMillis(),
+                )
+
+                if (decision.showAlert || decision.updateSummary) {
+                    // Allowed or summary — proceed with immediate notification.
+                    postLocked(thread, message, folder)
+                } else {
+                    // Rate-limited / suppressed — enqueue for later and schedule alarm.
+                    Log.d(TAG, "rate-limited/suppressed (${decision.reason}), enqueuing thread=${thread.id}")
+                    pendingRepo.enqueue(thread.id, folder.name)
+                    coordinator?.scheduleAlarm()
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "notify failed", t)
             }
@@ -54,7 +72,7 @@ class SystemNotifier(
 
     override fun cancelThread(threadId: Long) {
         scope.launch {
-            NotificationManagerCompat.from(context).cancel(notifId(threadId))
+            NotificationManagerCompat.from(context).cancel(notifIdForThread(threadId))
             NotificationManagerCompat.from(context).cancel(SUMMARY_ID)
         }
     }
@@ -122,7 +140,7 @@ class SystemNotifier(
             builder.addAction(buildMarkReadAction(thread.id))
             builder.addAction(buildReplyAction(context, thread.id))
 
-            nm.notify(notifId(thread.id), builder.build())
+            nm.notify(notifIdForThread(thread.id), builder.build())
         } else if (decision.updateSummary) {
             val summary = NotificationCompat.Builder(context, CHANNEL_SUMMARY)
                 .setSmallIcon(android.R.drawable.stat_notify_chat)
@@ -197,8 +215,6 @@ ch(CHANNEL_CONTACTS, "Contacts", NotificationManager.IMPORTANCE_HIGH)
         ).addRemoteInput(remoteInput).setAllowGeneratedReplies(true).build()
     }
 
-    private fun notifId(threadId: Long): Int = (threadId % Int.MAX_VALUE).toInt()
-
     companion object {
         private const val TAG = "SystemNotifier"
         const val CHANNEL_CONTACTS = "messages_contacts"
@@ -212,5 +228,8 @@ ch(CHANNEL_CONTACTS, "Contacts", NotificationManager.IMPORTANCE_HIGH)
         const val ACTION_MARK_READ = "com.srwalter.sms.MARK_READ"
         const val ACTION_REPLY = "com.srwalter.sms.REPLY"
         const val EXTRA_REPLY_TEXT = "reply_text"
+
+        /** Derive a stable notification ID from thread id. */
+        fun notifIdForThread(threadId: Long): Int = (threadId % Int.MAX_VALUE).toInt()
     }
 }

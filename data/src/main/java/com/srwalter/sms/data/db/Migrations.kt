@@ -65,6 +65,27 @@ object Migrations {
         }
     }
 
+    /**
+     * v8 → v9: add [pending_notifications] table for rate-limit deferred notifications.
+     */
+    val MIGRATION_8_9 = object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE pending_notifications (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    thread_id INTEGER NOT NULL,
+                    folder_name TEXT NOT NULL,
+                    enqueued_at_elapsed_ms INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX index_pending_notifications_enqueued_at_elapsed_ms ON pending_notifications(enqueued_at_elapsed_ms)",
+            )
+        }
+    }
+
     private data class MsgRow(
         val id: Long,
         val threadId: Long,

@@ -18,9 +18,10 @@ import androidx.room.RoomDatabase
         NotificationRateStateEntity::class,
         NotificationFolderPrefsEntity::class,
         MmsPendingEntity::class,
+        PendingNotificationEntity::class,
         AppMetaEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class SrwSmsDatabase : RoomDatabase() {
@@ -35,6 +36,7 @@ abstract class SrwSmsDatabase : RoomDatabase() {
     abstract fun rateStateDao(): RateStateDao
     abstract fun notificationFolderPrefsDao(): NotificationFolderPrefsDao
     abstract fun mmsPendingDao(): MmsPendingDao
+    abstract fun pendingNotificationDao(): PendingNotificationDao
     abstract fun appMetaDao(): AppMetaDao
 
     companion object {
@@ -45,6 +47,7 @@ abstract class SrwSmsDatabase : RoomDatabase() {
                 .addMigrations(
                     Migrations.MIGRATION_6_7,
                     Migrations.MIGRATION_7_8,
+                    Migrations.MIGRATION_8_9,
                 )
                 // Pre-v6 installs still wipe; v6+ is additive and preserves data.
                 .fallbackToDestructiveMigrationFrom(1, 2, 3, 4, 5)

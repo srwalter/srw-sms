@@ -208,6 +208,22 @@ data class MmsPendingEntity(
     val message_id: Long? = null,
 )
 
+/**
+ * One entry per inbound message whose notification was deferred by rate limiting.
+ * Persisted so we survive process death between enqueue and alarm fire.
+ */
+@Entity(
+    tableName = "pending_notifications",
+    indices = [Index("enqueued_at_elapsed_ms")],
+)
+data class PendingNotificationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val thread_id: Long,
+    val folder_name: String,
+    /** Monotonic elapsed millis at time of enqueue. */
+    val enqueued_at_elapsed_ms: Long,
+)
+
 @Entity(tableName = "app_meta")
 data class AppMetaEntity(
     @PrimaryKey val key: String,

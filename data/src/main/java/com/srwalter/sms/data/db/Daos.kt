@@ -330,6 +330,18 @@ interface NotificationFolderPrefsDao {
 }
 
 @Dao
+interface PendingNotificationDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(row: PendingNotificationEntity): Long
+
+    @Query("SELECT * FROM pending_notifications ORDER BY enqueued_at_elapsed_ms ASC")
+    suspend fun getAll(): List<PendingNotificationEntity>
+
+    @Query("DELETE FROM pending_notifications WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+}
+
+@Dao
 interface AppMetaDao {
     @Query("SELECT value FROM app_meta WHERE `key` = :key")
     suspend fun get(key: String): String?

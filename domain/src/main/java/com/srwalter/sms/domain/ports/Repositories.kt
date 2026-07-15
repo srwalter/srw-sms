@@ -303,6 +303,20 @@ interface RateLimitStore {
     suspend fun lastAlertElapsed(key: String): Long?
 }
 
+/** One entry per message whose notification was deferred by rate limiting. */
+data class PendingNotification(
+    val id: Long,
+    val threadId: Long,
+    val folderName: String,
+)
+
+/** Persistence layer for the pending-notification queue (survives process death). */
+interface PendingNotificationRepository {
+    suspend fun enqueue(threadId: Long, folderName: String): Long
+    suspend fun getAll(): List<PendingNotification>
+    suspend fun deleteByIds(ids: List<Long>)
+}
+
 /**
  * Persisted per-folder notification / rate-limit preferences.
  */
