@@ -9,6 +9,7 @@ import com.srwalter.sms.model.Message
 import com.srwalter.sms.model.MessageStatus
 import com.srwalter.sms.model.OutboundMessageDraft
 import com.srwalter.sms.model.OutboundMmsDraft
+import com.srwalter.sms.model.Participant
 import com.srwalter.sms.model.SpamRule
 import com.srwalter.sms.model.ThreadSummary
 import kotlinx.coroutines.flow.Flow
@@ -62,6 +63,9 @@ interface MessageRepository {
     suspend fun getThread(threadId: Long): ThreadSummary?
 
     suspend fun getThreadByAddressKey(normalizedAddressKey: String): ThreadSummary?
+
+    /** All participants (members) of a thread, with contact info when available. */
+    suspend fun getParticipants(threadId: Long): List<Participant>
 
     suspend fun getMessage(messageId: Long): Message?
 

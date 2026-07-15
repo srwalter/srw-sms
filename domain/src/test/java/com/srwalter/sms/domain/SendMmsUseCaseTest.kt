@@ -193,6 +193,7 @@ class SendMmsUseCaseTest {
         override suspend fun getThread(threadId: Long) =
             ThreadSummary(id = threadId, normalizedAddressKey = "k", folder = Folder.INBOX)
         override suspend fun getThreadByAddressKey(normalizedAddressKey: String) = null
+        override suspend fun getParticipants(threadId: Long): List<com.srwalter.sms.model.Participant> = emptyList()
         override suspend fun getMessage(messageId: Long) = store[messageId]
         override suspend fun listMessagesForThread(threadId: Long) = emptyList<Message>()
         override suspend fun linkContact(

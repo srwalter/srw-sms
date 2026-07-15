@@ -35,6 +35,7 @@ import com.srwalter.sms.model.MessageStatus
 import com.srwalter.sms.model.MmsPending
 import com.srwalter.sms.model.MmsPendingStatus
 import com.srwalter.sms.model.OutboundMessageDraft
+import com.srwalter.sms.model.Participant
 import com.srwalter.sms.model.SpamRule
 import com.srwalter.sms.model.ThreadSummary
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -204,6 +205,15 @@ class MessagingViewModel @Inject constructor(
 
     fun messages(threadId: Long): Flow<List<Message>> =
         messageRepository.observeMessages(threadId)
+
+    /** Participants (members) of a thread, refreshed when messages change. */
+    fun threadParticipants(threadId: Long): Flow<List<Participant>> = flow {
+        emit(messageRepository.getParticipants(threadId))
+        // Re-emit whenever the underlying data might have changed (e.g., contact refresh).
+        messageRepository.observeMessages(threadId).collect { _ ->
+            emit(messageRepository.getParticipants(threadId))
+        }
+    }
 
     fun attachments(threadId: Long): Flow<List<Attachment>> =
         messageRepository.observeAttachmentsForThread(threadId)

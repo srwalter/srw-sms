@@ -310,6 +310,7 @@ class DownloadMmsUseCaseTest {
         override suspend fun getThread(threadId: Long): ThreadSummary? =
             ThreadSummary(id = threadId, normalizedAddressKey = "k", folder = Folder.INBOX)
         override suspend fun getThreadByAddressKey(normalizedAddressKey: String): ThreadSummary? = null
+        override suspend fun getParticipants(threadId: Long): List<com.srwalter.sms.model.Participant> = emptyList()
         override suspend fun getMessage(messageId: Long): Message? = byKey.values.find { it.id == messageId }
         override suspend fun listMessagesForThread(threadId: Long): List<Message> = emptyList()
         override suspend fun linkContact(

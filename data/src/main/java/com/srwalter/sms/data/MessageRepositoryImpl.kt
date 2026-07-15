@@ -25,6 +25,7 @@ import com.srwalter.sms.model.Message
 import com.srwalter.sms.model.MessageStatus
 import com.srwalter.sms.model.OutboundMessageDraft
 import com.srwalter.sms.model.OutboundMmsDraft
+import com.srwalter.sms.model.Participant
 import com.srwalter.sms.model.ThreadSummary
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -566,6 +567,9 @@ class MessageRepositoryImpl(
 
     override suspend fun getThreadByAddressKey(normalizedAddressKey: String): ThreadSummary? =
         threads.getByAddressKey(normalizedAddressKey)?.toModel()
+
+    override suspend fun getParticipants(threadId: Long): List<Participant> =
+        participants.forThread(threadId).map { it.toModel() }
 
     override suspend fun getMessage(messageId: Long): Message? =
         messages.getById(messageId)?.toModel()

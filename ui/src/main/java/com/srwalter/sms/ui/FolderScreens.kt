@@ -94,6 +94,7 @@ import com.srwalter.sms.model.Attachment
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.Message
 import com.srwalter.sms.model.MessageType
+import com.srwalter.sms.model.Participant
 import com.srwalter.sms.model.ThreadSummary
 import java.io.File
 import java.text.DateFormat
@@ -630,6 +631,8 @@ fun ThreadDetailScreen(
     var showRename by remember(threadId) { mutableStateOf(false) }
     var renameDraft by remember(threadId) { mutableStateOf("") }
     var menuExpanded by remember(threadId) { mutableStateOf(false) }
+    var showMembersDialog by remember(threadId) { mutableStateOf(false) }
+    val participants by viewModel.threadParticipants(threadId).collectAsState(initial = emptyList())
     var expandedReactionMessageId by remember(threadId) { mutableStateOf<Long?>(null) }
     val pendingAttachments = remember(threadId) { mutableStateListOf<Pair<String, String>>() }
     val segments = viewModel.segmentCount(replyText)
@@ -678,6 +681,33 @@ fun ThreadDetailScreen(
                     TextButton(onClick = { showRename = false }) { Text("Cancel") }
                 }
             },
+        )
+    }
+    if (showMembersDialog) {
+        AlertDialog(
+            onDismissRequest = { showMembersDialog = false },
+            title = { Text("Group members (${participants.size})") },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                    items(participants, key = { it.address }) { p ->
+                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                            Text(
+                                text = p.displayName?.takeIf { it.isNotBlank() } ?: p.address,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            Text(
+                                text = p.address,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMembersDialog = false }) { Text("Close") }
+            },
+            modifier = Modifier.testTag("members_dialog"),
         )
     }
     Scaffold(
@@ -736,6 +766,14 @@ fun ThreadDetailScreen(
                                     showRename = true
                                 },
                                 modifier = Modifier.testTag("thread_rename"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("View members") },
+                                onClick = {
+                                    menuExpanded = false
+                                    showMembersDialog = true
+                                },
+                                modifier = Modifier.testTag("thread_view_members"),
                             )
                         }
                         if (thread?.folder == Folder.ARCHIVE || thread?.folderOverride == Folder.ARCHIVE) {
