@@ -66,6 +66,17 @@ object Migrations {
     }
 
     /**
+     * v9 → v10: add per-conversation snooze column on [threads].
+     */
+    val MIGRATION_9_10 = object : Migration(9, 10) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "ALTER TABLE threads ADD COLUMN notification_snoozed_until_epoch_millis INTEGER DEFAULT NULL",
+            )
+        }
+    }
+
+    /**
      * v8 → v9: add [pending_notifications] table for rate-limit deferred notifications.
      */
     val MIGRATION_8_9 = object : Migration(8, 9) {

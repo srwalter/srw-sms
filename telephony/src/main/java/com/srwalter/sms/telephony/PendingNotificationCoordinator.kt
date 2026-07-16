@@ -72,11 +72,12 @@ class PendingNotificationCoordinator(
                 continue
             }
 
-            // Re-check mute / enabled state at fire time.
+            // Re-check mute / enabled / snooze state at fire time.
             val decision = policyEngine.decide(
                 folder = folder,
                 threadId = thread.id,
                 mutedUntilEpochMillis = thread.notificationMutedUntilEpochMillis,
+                snoozedUntilEpochMillis = thread.snoozedUntilEpochMillis,
                 nowWallClockMillis = wallNow,
             )
 

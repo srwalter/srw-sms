@@ -26,6 +26,8 @@ data class ThreadEntity(
     val folder_override: String? = null,
     val unread_count: Int = 0,
     val notification_muted_until_epoch_millis: Long? = null,
+    /** User-set snooze expiry; notifications deferred until this wall-clock time. */
+    val notification_snoozed_until_epoch_millis: Long? = null,
     /** Auto-derived title (participants / address). */
     val display_name: String = "",
     /**

@@ -72,6 +72,7 @@ class NotificationPolicyEngine(
         folder: Folder,
         threadId: Long,
         mutedUntilEpochMillis: Long?,
+        snoozedUntilEpochMillis: Long?,
         nowWallClockMillis: Long,
     ): NotificationDecision {
         val config = configFor(folder)
@@ -87,6 +88,14 @@ class NotificationPolicyEngine(
                 showAlert = false,
                 updateSummary = false,
                 reason = "thread_muted",
+            )
+        }
+        // Snooze defers like rate-limiting — goes into pending queue for alarm re-check.
+        if (snoozedUntilEpochMillis != null && nowWallClockMillis < snoozedUntilEpochMillis) {
+            return NotificationDecision(
+                showAlert = false,
+                updateSummary = config.summaryOnSuppress,
+                reason = "snoozed",
             )
         }
         if (config.minIntervalMs <= 0L) {
@@ -122,6 +131,14 @@ class NotificationPolicyEngine(
         const val SIX_HOURS_MS: Long = 6L * 60L * 60L * 1000L
         const val TWELVE_HOURS_MS: Long = 12L * 60L * 60L * 1000L
         const val ONE_DAY_MS: Long = 24L * 60L * 60L * 1000L
+
+        /** Per-conversation snooze duration presets (label → ms). */
+        val SNOOZE_PRESETS: List<Pair<String, Long>> = listOf(
+            "15 minutes" to FIFTEEN_MIN_MS,
+            "1 hour" to ONE_HOUR_MS,
+            "6 hours" to SIX_HOURS_MS,
+            "24 hours" to ONE_DAY_MS,
+        )
 
         /** User-facing interval presets (label → ms). 0 = every message. */
         val INTERVAL_PRESETS: List<Pair<String, Long>> = listOf(

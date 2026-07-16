@@ -179,6 +179,7 @@ private class FakeMessageRepo : MessageRepository {
     override suspend fun deleteThread(threadId: Long) {}
     override suspend fun deleteAllThreads(folder: com.srwalter.sms.model.Folder) {}
     override suspend fun setFolderOverride(threadId: Long, folder: Folder?) {}
+    override suspend fun setSnooze(threadId: Long, untilEpochMillis: Long?) {}
     override suspend fun setThreadCustomTitle(threadId: Long, title: String?) {}
     override suspend fun recomputeThreadFolder(threadId: Long) {}
     override fun observeThreads(folder: Folder): Flow<List<ThreadSummary>> = flowOf(emptyList())

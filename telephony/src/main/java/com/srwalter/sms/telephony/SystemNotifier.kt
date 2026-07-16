@@ -52,6 +52,7 @@ class SystemNotifier(
                     folder = folder,
                     threadId = thread.id,
                     mutedUntilEpochMillis = thread.notificationMutedUntilEpochMillis,
+                    snoozedUntilEpochMillis = thread.snoozedUntilEpochMillis,
                     nowWallClockMillis = System.currentTimeMillis(),
                 )
 
@@ -82,6 +83,7 @@ class SystemNotifier(
             folder = folder,
             threadId = thread.id,
             mutedUntilEpochMillis = thread.notificationMutedUntilEpochMillis,
+            snoozedUntilEpochMillis = thread.snoozedUntilEpochMillis,
             nowWallClockMillis = System.currentTimeMillis(),
         )
         if (!decision.showAlert && !decision.updateSummary) {

@@ -527,6 +527,21 @@ class MessagingViewModel @Inject constructor(
         }
     }
 
+    /** Snooze notifications for [threadId] until [System.currentTimeMillis()] + [durationMs]. */
+    fun snoozeConversation(threadId: Long, durationMs: Long) {
+        viewModelScope.launch {
+            val until = System.currentTimeMillis() + durationMs
+            messageRepository.setSnooze(threadId, until)
+        }
+    }
+
+    /** Clear an active snooze on [threadId]. */
+    fun clearSnooze(threadId: Long) {
+        viewModelScope.launch {
+            messageRepository.setSnooze(threadId, null)
+        }
+    }
+
     fun showClearSpamDialog() {
         _showClearSpamDialog.value = true
     }

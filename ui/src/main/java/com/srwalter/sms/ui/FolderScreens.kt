@@ -632,6 +632,7 @@ fun ThreadDetailScreen(
     var renameDraft by remember(threadId) { mutableStateOf("") }
     var menuExpanded by remember(threadId) { mutableStateOf(false) }
     var showMembersDialog by remember(threadId) { mutableStateOf(false) }
+    var showSnoozeDialog by remember(threadId) { mutableStateOf(false) }
     val participants by viewModel.threadParticipants(threadId).collectAsState(initial = emptyList())
     var expandedReactionMessageId by remember(threadId) { mutableStateOf<Long?>(null) }
     val pendingAttachments = remember(threadId) { mutableStateListOf<Pair<String, String>>() }
@@ -708,6 +709,42 @@ fun ThreadDetailScreen(
                 TextButton(onClick = { showMembersDialog = false }) { Text("Close") }
             },
             modifier = Modifier.testTag("members_dialog"),
+        )
+    }
+    if (showSnoozeDialog) {
+        AlertDialog(
+            onDismissRequest = { showSnoozeDialog = false },
+            title = { Text("Snooze notifications") },
+            text = {
+                Column {
+                    val isAlreadySnoozed = thread?.snoozedUntilEpochMillis != null
+                        && System.currentTimeMillis() < thread!!.snoozedUntilEpochMillis!!
+                    if (isAlreadySnoozed) {
+                        TextButton(
+                            onClick = {
+                                viewModel.clearSnooze(threadId)
+                                showSnoozeDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("unsnooze_thread"),
+                        ) { Text("Turn off snooze") }
+                    }
+                    com.srwalter.sms.domain.NotificationPolicyEngine.SNOOZE_PRESETS.forEach { (label, ms) ->
+                        TextButton(
+                            onClick = {
+                                viewModel.snoozeConversation(threadId, ms)
+                                showSnoozeDialog = false
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("snooze_${label.replace(" ", "_")}"),
+                        ) { Text(label) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSnoozeDialog = false }) { Text("Cancel") }
+            },
+            modifier = Modifier.testTag("snooze_dialog"),
         )
     }
     Scaffold(
@@ -810,6 +847,20 @@ fun ThreadDetailScreen(
                                 viewModel.moveTo(threadId, Folder.SPAM)
                             },
                             modifier = Modifier.testTag("thread_spam"),
+                        )
+                        val isCurrentlySnoozed = thread?.snoozedUntilEpochMillis != null
+                            && System.currentTimeMillis() < thread!!.snoozedUntilEpochMillis!!
+                        DropdownMenuItem(
+                            text = { Text(if (isCurrentlySnoozed) "Turn off snooze" else "Snooze…") },
+                            onClick = {
+                                menuExpanded = false
+                                if (isCurrentlySnoozed) {
+                                    viewModel.clearSnooze(threadId)
+                                } else {
+                                    showSnoozeDialog = true
+                                }
+                            },
+                            modifier = Modifier.testTag("thread_snooze"),
                         )
                     }
                 },

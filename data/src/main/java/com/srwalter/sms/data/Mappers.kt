@@ -29,6 +29,7 @@ fun ThreadEntity.toModel(): ThreadSummary = ThreadSummary(
     folderOverride = folder_override?.let { Folder.valueOf(it) },
     unreadCount = unread_count,
     notificationMutedUntilEpochMillis = notification_muted_until_epoch_millis,
+    snoozedUntilEpochMillis = notification_snoozed_until_epoch_millis,
     displayName = custom_title?.takeIf { it.isNotBlank() } ?: display_name,
     hasCustomTitle = !custom_title.isNullOrBlank(),
     photoUri = photo_uri,

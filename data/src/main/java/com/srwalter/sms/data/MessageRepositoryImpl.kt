@@ -424,6 +424,13 @@ class MessageRepositoryImpl(
         }
     }
 
+    override suspend fun setSnooze(threadId: Long, untilEpochMillis: Long?) {
+        val t = threads.getById(threadId) ?: return
+        threads.update(
+            t.copy(notification_snoozed_until_epoch_millis = untilEpochMillis),
+        )
+    }
+
     /** New inbound traffic brings an archived conversation back to Inbox/Contacts/Spam. */
     private suspend fun clearArchiveOverride(threadId: Long) {
         val t = threads.getById(threadId) ?: return

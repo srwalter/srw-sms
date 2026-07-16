@@ -186,6 +186,7 @@ class SendMmsUseCaseTest {
         override suspend fun deleteThread(threadId: Long) = Unit
         override suspend fun deleteAllThreads(folder: com.srwalter.sms.model.Folder) = Unit
         override suspend fun setFolderOverride(threadId: Long, folder: Folder?) = Unit
+        override suspend fun setSnooze(threadId: Long, untilEpochMillis: Long?) = Unit
         override suspend fun setThreadCustomTitle(threadId: Long, title: String?) = Unit
         override suspend fun recomputeThreadFolder(threadId: Long) = Unit
         override fun observeThreads(folder: Folder) = flowOf(emptyList<ThreadSummary>())

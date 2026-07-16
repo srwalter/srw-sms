@@ -87,6 +87,8 @@ data class ThreadSummary(
     val folderOverride: Folder? = null,
     val unreadCount: Int = 0,
     val notificationMutedUntilEpochMillis: Long? = null,
+    /** User-set snooze expiry; notifications deferred until this wall-clock time. */
+    val snoozedUntilEpochMillis: Long? = null,
     val displayName: String = "",
     /** True when [displayName] is a user-set group title (not auto roster). */
     val hasCustomTitle: Boolean = false,

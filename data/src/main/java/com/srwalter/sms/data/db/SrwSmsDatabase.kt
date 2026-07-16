@@ -21,7 +21,7 @@ import androidx.room.RoomDatabase
         PendingNotificationEntity::class,
         AppMetaEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class SrwSmsDatabase : RoomDatabase() {
@@ -48,6 +48,7 @@ abstract class SrwSmsDatabase : RoomDatabase() {
                     Migrations.MIGRATION_6_7,
                     Migrations.MIGRATION_7_8,
                     Migrations.MIGRATION_8_9,
+                    Migrations.MIGRATION_9_10,
                 )
                 // Pre-v6 installs still wipe; v6+ is additive and preserves data.
                 .fallbackToDestructiveMigrationFrom(1, 2, 3, 4, 5)

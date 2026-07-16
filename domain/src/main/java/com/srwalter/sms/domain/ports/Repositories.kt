@@ -56,6 +56,12 @@ interface MessageRepository {
 
     suspend fun recomputeThreadFolder(threadId: Long)
 
+    /**
+     * Snooze notifications for [threadId] until [untilEpochMillis].
+     * Pass null or 0 to clear an active snooze.
+     */
+    suspend fun setSnooze(threadId: Long, untilEpochMillis: Long?)
+
     fun observeThreads(folder: Folder): Flow<List<ThreadSummary>>
 
     fun observeMessages(threadId: Long): Flow<List<Message>>
