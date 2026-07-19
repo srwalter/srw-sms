@@ -29,10 +29,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -91,6 +93,7 @@ import com.srwalter.sms.domain.SmilPresentation
 import com.srwalter.sms.domain.SmilPresentationBuilder
 import com.srwalter.sms.domain.SmilResolvedElement
 import com.srwalter.sms.model.Attachment
+import com.srwalter.sms.model.Direction
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.Message
 import com.srwalter.sms.model.MessageType
@@ -1044,7 +1047,9 @@ fun MessageBubble(
     // Body text already shown when SMIL text parts duplicate it — skip identical slide text.
     val bodyShown = message.body.isNotBlank()
     var showReactionPicker by remember(message.id) { mutableStateOf(false) }
-    Column(
+    val isOutgoing = message.direction == Direction.OUT
+    val bubbleColor = if (isOutgoing) Color(0xFFE0E0E0) else MaterialTheme.colorScheme.surfaceVariant
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
@@ -1057,7 +1062,15 @@ fun MessageBubble(
             )
             .padding(12.dp)
             .testTag("message_${message.id}"),
+        contentAlignment = if (isOutgoing) Alignment.TopEnd else Alignment.TopStart,
     ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .background(bubbleColor, RoundedCornerShape(12.dp))
+                .padding(10.dp),
+            horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start,
+        ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1101,7 +1114,12 @@ fun MessageBubble(
         // Hide placeholder body when we have real media to show.
         val placeholderBody = message.body in setOf("(attachment)", "(image)", "(media)", "(MMS)")
         if (bodyShown && !(placeholderBody && (displayAttachments.isNotEmpty() || smilPresentation != null))) {
-            Text(text = message.body, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = message.body,
+                style = MaterialTheme.typography.bodyLarge,
+                textAlign = if (isOutgoing) TextAlign.End else TextAlign.Start,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         if (smilPresentation != null) {
             SmilPresentationView(
@@ -1205,6 +1223,7 @@ fun MessageBubble(
                 },
                 onDismiss = { showReactionPicker = false },
             )
+        }
         }
     }
 }
