@@ -2,6 +2,19 @@
 
 Guidance for coding agents working in this repository.
 
+## Destructive operations — ASK FIRST
+
+Do **not** run any destructive or potentially irreversible action without explicit user approval. This includes, but is not limited to:
+
+- `adb uninstall <package>` — wipes the app's Room DB, spam rules, folder overrides, MMS state, and app-private storage
+- `adb clear` / `pm clear` / `adb shell pm clear`
+- `git reset --hard`, `git clean -fd`, force-push, branch deletion
+- Wiping or recreating emulator/device data
+- Deleting files outside `/tmp`
+- Re-running Room migrations destructively or `fallbackToDestructiveMigrationFrom`
+
+If `adb install -r` fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (signature mismatch), stop and ask the user — do **not** fall back to `adb uninstall` automatically. The Telephony provider's SMS/MMS rows survive an uninstall, but the app's local UX state does not. Offer recovery options (e.g. re-import via ☰ → Import history) only after the user has chosen.
+
 ## What this app is
 
 **srw-sms** is an Android default SMS/MMS app (package `com.srwalter.sms`) built incrementally from [PLAN.md](PLAN.md).
