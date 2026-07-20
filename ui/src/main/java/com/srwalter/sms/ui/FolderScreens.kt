@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +81,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavType
@@ -938,6 +938,7 @@ fun ThreadDetailScreen(
                     onReact = { messageId, emoji ->
                         viewModel.sendReaction(threadId, messageId, emoji)
                     },
+                    isGroup = thread?.isGroup == true,
                 )
             }
         }
@@ -1037,6 +1038,8 @@ fun MessageBubble(
     reactionDetailOpen: Boolean = false,
     onToggleReactionDetail: () -> Unit = {},
     onReact: ((Long, String) -> Unit)? = null,
+    /** Whether this bubble is in a group conversation (shows sender colours). */
+    isGroup: Boolean = false,
 ) {
     val context = LocalContext.current
     val smilPresentation = remember(attachments) {
@@ -1048,7 +1051,8 @@ fun MessageBubble(
     val bodyShown = message.body.isNotBlank()
     var showReactionPicker by remember(message.id) { mutableStateOf(false) }
     val isOutgoing = message.direction == Direction.OUT
-    val bubbleColor = if (isOutgoing) Color(0xFFE0E0E0) else MaterialTheme.colorScheme.surfaceVariant
+    val bubbleColor = if (isOutgoing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+    val bubbleTextColor = if (isOutgoing) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1076,13 +1080,42 @@ fun MessageBubble(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = messageSenderLabel(message),
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
+            if (isGroup && !isOutgoing) {
+                // Group chat: coloured dot + sender name in stable participant colour
+                val pColor = participantColor(message.senderAddress)
+                val initial = participantInitial(message.senderAddress, message.senderDisplayName)
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(pColor),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = initial,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
+                Text(
+                    text = messageSenderLabel(message),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = pColor,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(start = 4.dp),
+                )
+            } else {
+                Text(
+                    text = messageSenderLabel(message),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
             Text(
                 text = formatMessageTimestamp(message.timestamp),
                 style = MaterialTheme.typography.labelSmall,
@@ -1117,6 +1150,7 @@ fun MessageBubble(
             Text(
                 text = message.body,
                 style = MaterialTheme.typography.bodyLarge,
+                color = bubbleTextColor,
                 textAlign = if (isOutgoing) TextAlign.End else TextAlign.Start,
                 modifier = Modifier.fillMaxWidth(),
             )
