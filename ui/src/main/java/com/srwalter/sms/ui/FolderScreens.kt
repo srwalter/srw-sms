@@ -255,6 +255,7 @@ fun FolderShell(
     }
     val folderUnread by viewModel.folderUnreadCounts.collectAsState()
     val importProgress by viewModel.importProgress.collectAsState()
+    val mmsEnabled by viewModel.mmsEnabled.collectAsState()
     val showImportDialog by viewModel.showImportDialog.collectAsState()
     val selectedLimit by viewModel.selectedImportLimit.collectAsState()
     val showClearSpamDialog by viewModel.showClearSpamDialog.collectAsState()
@@ -498,6 +499,9 @@ fun FolderShell(
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
             if (importProgress.isRunning) {
                 ImportProgressBanner(progress = importProgress)
+            }
+            if (!mmsEnabled) {
+                MmsDisabledBanner(onFix = onMms)
             }
             Row(
                 modifier = Modifier
@@ -1734,6 +1738,35 @@ fun SpamRulesScreen(viewModel: MessagingViewModel, onBack: () -> Unit) {
     }
 }
 
+
+/** Red warning shown on the conversation list when inbound MMS retrieve is disabled. */
+@Composable
+fun MmsDisabledBanner(
+    onFix: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onFix)
+            .testTag("mms_disabled_banner"),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Text(
+                text = "MMS retrieve is off — you won't receive group or picture messages.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Text(
+                text = "Tap to enable in MMS settings.",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
 
 @Composable
 fun ImportProgressBanner(
