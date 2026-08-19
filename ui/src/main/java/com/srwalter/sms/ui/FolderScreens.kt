@@ -1,5 +1,8 @@
 package com.srwalter.sms.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -64,6 +67,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import com.srwalter.sms.common.ImportDefaults
 import androidx.compose.runtime.Composable
@@ -78,6 +82,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import android.widget.Toast
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1054,6 +1059,7 @@ fun MessageBubble(
     // Body text already shown when SMIL text parts duplicate it — skip identical slide text.
     val bodyShown = message.body.isNotBlank()
     var showReactionPicker by remember(message.id) { mutableStateOf(false) }
+    var showMessageMenu by remember(message.id) { mutableStateOf(false) }
     val isOutgoing = message.direction == Direction.OUT
     val bubbleColor = if (isOutgoing) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
     val bubbleTextColor = if (isOutgoing) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
@@ -1063,8 +1069,8 @@ fun MessageBubble(
             .combinedClickable(
                 onClick = {},
                 onLongClick = {
-                    if (onReact != null && !message.isReaction) {
-                        showReactionPicker = true
+                    if (!message.isReaction && (onReact != null || message.body.isNotBlank())) {
+                        showMessageMenu = true
                     }
                 },
             )
@@ -1156,7 +1162,9 @@ fun MessageBubble(
                 style = MaterialTheme.typography.bodyLarge,
                 color = bubbleTextColor,
                 textAlign = if (isOutgoing) TextAlign.End else TextAlign.Start,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("message_body_${message.id}"),
             )
         }
         if (smilPresentation != null) {
@@ -1252,7 +1260,7 @@ fun MessageBubble(
         if (message.isSpam) {
             Text("spam", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
         }
-        // Reaction emoji picker — shown on long-press
+        // Reaction emoji picker — opened from the message menu
         if (showReactionPicker && onReact != null) {
             ReactionEmojiPicker(
                 onSelect = { emoji ->
@@ -1260,6 +1268,74 @@ fun MessageBubble(
                     showReactionPicker = false
                 },
                 onDismiss = { showReactionPicker = false },
+            )
+        }
+        // Message menu — long-press: selectable text (drag to select + copy) and Copy all
+        if (showMessageMenu) {
+            val body = message.body
+            AlertDialog(
+                onDismissRequest = { showMessageMenu = false },
+                title = { Text("Message") },
+                text = {
+                    if (body.isNotBlank()) {
+                        // Read-only field: long-press selects text natively (drag handles + Copy).
+                        TextField(
+                            value = body,
+                            onValueChange = {},
+                            readOnly = true,
+                            textStyle = MaterialTheme.typography.bodyLarge,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                disabledContainerColor = Color.Transparent,
+                                errorContainerColor = Color.Transparent,
+                                cursorColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent,
+                                errorIndicatorColor = Color.Transparent,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("message_menu_text"),
+                        )
+                    } else {
+                        Text("This message has no text to copy")
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            if (body.isNotBlank()) {
+                                val clipboard =
+                                    context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Message", body))
+                                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                            }
+                            showMessageMenu = false
+                        },
+                        enabled = body.isNotBlank(),
+                        modifier = Modifier.testTag("copy_message_text"),
+                    ) { Text("Copy all") }
+                },
+                dismissButton = {
+                    Row {
+                        if (onReact != null && !message.isReaction) {
+                            TextButton(
+                                onClick = {
+                                    showMessageMenu = false
+                                    showReactionPicker = true
+                                },
+                                modifier = Modifier.testTag("react_from_menu"),
+                            ) { Text("React…") }
+                        }
+                        TextButton(
+                            onClick = { showMessageMenu = false },
+                            modifier = Modifier.testTag("close_message_menu"),
+                        ) { Text("Cancel") }
+                    }
+                },
+                modifier = Modifier.testTag("message_menu_dialog"),
             )
         }
         }
