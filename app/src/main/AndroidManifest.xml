@@ -20,6 +20,9 @@
     <!-- Exact alarms for pending-notification re-check (API 33+). Falls back gracefully if denied. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
+    <!-- SMS/MMS permissions imply telephony hardware; mark optional so ChromeOS etc. can install. -->
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
     <application
         android:name=".SrwSmsApp"
         android:allowBackup="true"
