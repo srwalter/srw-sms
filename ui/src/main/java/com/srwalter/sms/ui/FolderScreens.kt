@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.ContactsContract
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1320,6 +1321,20 @@ fun MessageBubble(
                 },
                 dismissButton = {
                     Row {
+                        // Unknown inbound sender: offer to create a contact from their address
+                        if (!isOutgoing && message.senderDisplayName.isNullOrBlank() && message.senderAddress.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    showMessageMenu = false
+                                    val insertIntent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
+                                        type = ContactsContract.RawContacts.CONTENT_TYPE
+                                        putExtra(ContactsContract.Intents.Insert.PHONE, message.senderAddress)
+                                    }
+                                    context.startActivity(insertIntent)
+                                },
+                                modifier = Modifier.testTag("create_contact_from_menu"),
+                            ) { Text("Create contact") }
+                        }
                         if (onReact != null && !message.isReaction) {
                             TextButton(
                                 onClick = {
