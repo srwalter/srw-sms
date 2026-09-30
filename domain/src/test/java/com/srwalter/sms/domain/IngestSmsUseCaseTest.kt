@@ -132,6 +132,88 @@ class IngestSmsUseCaseTest {
         )
         assertEquals(9, SubscriptionExtras.extractSubscriptionId(emptyMap(), 9))
     }
+
+    @Test
+    fun reactionToInboundTarget_suppressesNotification() = runBlocking {
+        val repo = FakeMessageRepo()
+        repo.reactionTarget = Message(
+            id = 500,
+            idempotencyKey = "target",
+            direction = Direction.IN,
+            senderAddress = "+15550001111",
+            body = "Football viewing will be available",
+            timestamp = 100,
+        )
+        val notified = mutableListOf<Message>()
+        val uc = buildSmsUseCase(repo, notified)
+        val result = uc.ingest(
+            ParsedInboundSms(
+                address = "+15550002222",
+                body = "\u200B❤️\u200B to “Football viewing will be available”",
+                timestamp = 200,
+                subscriptionId = 1,
+            ),
+        )
+        assertTrue(result.message.isReaction)
+        assertTrue("reaction to an inbound bubble must not notify", notified.isEmpty())
+    }
+
+    @Test
+    fun reactionToOutboundTarget_notifies() = runBlocking {
+        val repo = FakeMessageRepo()
+        repo.reactionTarget = Message(
+            id = 501,
+            idempotencyKey = "target",
+            direction = Direction.OUT,
+            senderAddress = "+15550009999",
+            body = "Sounds good!",
+            timestamp = 100,
+            status = MessageStatus.SENT,
+        )
+        val notified = mutableListOf<Message>()
+        val uc = buildSmsUseCase(repo, notified)
+        val result = uc.ingest(
+            ParsedInboundSms(
+                address = "+15550002222",
+                body = "\u200BLiked\u200B “Sounds good!”",
+                timestamp = 200,
+                subscriptionId = 1,
+            ),
+        )
+        assertTrue(result.message.isReaction)
+        assertEquals(1, notified.size)
+        assertEquals("👍", notified.single().reactionEmoji)
+    }
+
+    private fun buildSmsUseCase(
+        repo: FakeMessageRepo,
+        notified: MutableList<Message>,
+    ): IngestSmsUseCase = IngestSmsUseCase(
+        messageRepository = repo,
+        telephonySmsWriter = object : TelephonySmsWriter {
+            override suspend fun insertInbox(a: String, b: String, t: Long, s: Int) =
+                ProviderInsertResult(42, 7, success = true)
+
+            override suspend fun insertSent(a: String, b: String, t: Long, s: Int) =
+                ProviderInsertResult(null, null, false)
+
+            override suspend fun markRead(providerSmsId: Long, read: Boolean) {}
+            override suspend fun delete(providerSmsId: Long) = true
+        },
+        contactRepository = object : ContactRepository {
+            override suspend fun resolve(address: String) = null
+            override suspend fun search(query: String, limit: Int) =
+                emptyList<com.srwalter.sms.domain.ports.ContactSuggestion>()
+            override fun observeContactLinkage() = flowOf(Unit)
+        },
+        spamClassifier = SpamClassifier(),
+        notifier = object : Notifier {
+            override fun onNewMessage(thread: ThreadSummary, message: Message, folder: Folder) {
+                notified += message
+            }
+            override fun cancelThread(threadId: Long) {}
+        },
+    )
 }
 
 private class FakeMessageRepo : MessageRepository {
@@ -142,6 +224,8 @@ private class FakeMessageRepo : MessageRepository {
     override suspend fun findByIdempotencyKey(key: String) = byKey[key]
 
     override suspend fun upsertInbound(msg: InboundMessageDraft): Message {
+        // Mirror the real repo: parse reactions at upsert and link to the seeded target.
+        val reaction = ReactionParser.parse(msg.body)
         val m = Message(
             id = seq++,
             threadId = 1,
@@ -156,6 +240,8 @@ private class FakeMessageRepo : MessageRepository {
             isSpam = msg.isSpam,
             spamMatchedRuleId = msg.spamMatchedRuleId,
             needsProviderSync = msg.needsProviderSync,
+            reactionEmoji = reaction?.emoji,
+            reactionToMessageId = reaction?.let { reactionTarget?.id },
         )
         byKey[msg.idempotencyKey] = m
         if (msg.isSpam) nextFolder = Folder.SPAM
@@ -194,7 +280,11 @@ private class FakeMessageRepo : MessageRepository {
 
     override suspend fun getParticipants(threadId: Long): List<com.srwalter.sms.model.Participant> = emptyList()
 
-    override suspend fun getMessage(messageId: Long) = null
+    override suspend fun getMessage(messageId: Long): Message? =
+        if (messageId == reactionTarget?.id) reactionTarget else null
+
+    /** Seeded as the linked target for any reaction parsed during upsertInbound. */
+    var reactionTarget: Message? = null
     override suspend fun listMessagesForThread(threadId: Long) = emptyList<Message>()
     override suspend fun linkContact(
         threadId: Long,

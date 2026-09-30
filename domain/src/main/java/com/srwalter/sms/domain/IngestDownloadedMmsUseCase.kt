@@ -9,6 +9,7 @@ import com.srwalter.sms.domain.ports.MmsPduParser
 import com.srwalter.sms.domain.ports.MmsPendingRepository
 import com.srwalter.sms.domain.ports.Notifier
 import com.srwalter.sms.domain.ports.TelephonyMmsWriter
+import com.srwalter.sms.model.Direction
 import com.srwalter.sms.model.Folder
 import com.srwalter.sms.model.InboundMmsDraft
 import com.srwalter.sms.model.Message
@@ -206,7 +207,17 @@ class IngestDownloadedMmsUseCase(
                 normalizedAddressKey = from,
                 folder = if (match != null) Folder.SPAM else Folder.INBOX,
             )
-        notifier.onNewMessage(thread, message, thread.folder)
+        // Reactions: only notify when they target a message we sent (OUT).
+        val shouldNotify = if (message.isReaction) {
+            val targetId = message.reactionToMessageId
+            targetId != null &&
+                messageRepository.getMessage(targetId)?.direction == Direction.OUT
+        } else {
+            true
+        }
+        if (shouldNotify) {
+            notifier.onNewMessage(thread, message, thread.folder)
+        }
         return IngestMmsMessageResult(
             message = message,
             thread = thread,

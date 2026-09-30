@@ -205,7 +205,7 @@ class PendingNotificationCoordinator(
 
     private suspend fun latestInboundMessage(thread: ThreadSummary): com.srwalter.sms.model.Message? {
         return messageRepository.listMessagesForThread(thread.id)
-            .filter { it.direction == Direction.IN }
+            .filter { it.direction == Direction.IN && !it.isReaction }
             .maxByOrNull { it.timestamp }
     }
 

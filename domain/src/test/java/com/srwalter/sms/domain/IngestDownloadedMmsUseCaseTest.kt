@@ -154,6 +154,173 @@ class IngestDownloadedMmsUseCaseTest {
         assertEquals(null, pendingRepo.getById(1))
     }
 
+    @Test
+    fun mmsReactionToOutboundTarget_notifies() = runBlocking {
+        val messages = RecordingMessageRepo()
+        val notifier = RecordingNotifier()
+        // Thread 7: a message we sent (Direction.OUT).
+        messages.seed(Message(
+            id = 200,
+            threadId = 7,
+            idempotencyKey = "out-target",
+            type = MessageType.MMS,
+            direction = Direction.OUT,
+            senderAddress = "+15550009999",
+            body = "Football viewing will be available",
+            timestamp = 1_000_000L,
+        ))
+        val result = ingestMmsPart(
+            messageRepository = messages,
+            notifier = notifier,
+            body = "\u200B❤️\u200B to “ Football viewing will be available ”",
+            transactionId = "txReactOut",
+        )
+        assertEquals("ok", result.detail)
+        assertTrue(messages.drafts.single().idempotencyKey != "out-target")
+        assertEquals(Direction.OUT, messages.getMessage(200)!!.direction)
+        assertEquals(200L, result.message!!.reactionToMessageId)
+        assertEquals(listOf(result.message), notifier.posted)
+    }
+
+    @Test
+    fun mmsReactionToInboundTarget_doesNotNotify() = runBlocking {
+        val messages = RecordingMessageRepo()
+        val notifier = RecordingNotifier()
+        // Thread 7: a message sent by another group member (Direction.IN).
+        messages.seed(Message(
+            id = 201,
+            threadId = 7,
+            idempotencyKey = "in-target",
+            type = MessageType.MMS,
+            direction = Direction.IN,
+            senderAddress = "+15550001122",
+            body = "Football viewing will be available",
+            timestamp = 2_000_000L,
+        ))
+        val result = ingestMmsPart(
+            messageRepository = messages,
+            notifier = notifier,
+            body = "\u200B❤️\u200B to “ Football viewing will be available ”",
+            transactionId = "txReactIn",
+        )
+        assertEquals("ok", result.detail)
+        assertEquals(201L, result.message!!.reactionToMessageId)
+        assertTrue("reaction to an inbound bubble must not notify", notifier.posted.isEmpty())
+    }
+
+    @Test
+    fun mmsReactionWithUnresolvedTarget_doesNotNotify() = runBlocking {
+        val messages = RecordingMessageRepo().apply { failTargetLookups = true }
+        val notifier = RecordingNotifier()
+        val result = ingestMmsPart(
+            messageRepository = messages,
+            notifier = notifier,
+            body = "❤️ to “ Football viewing will be available ”",
+            transactionId = "txReactMissing",
+        )
+        assertEquals("ok", result.detail)
+        assertEquals(null, result.message!!.reactionToMessageId)
+        assertTrue("reaction with unknown target must not notify", notifier.posted.isEmpty())
+    }
+
+    /** Ingest one use case round with a single text/plain part. */
+    private suspend fun ingestMmsPart(
+        messageRepository: RecordingMessageRepo,
+        notifier: Notifier,
+        body: String,
+        transactionId: String,
+    ): IngestMmsMessageResult {
+        val pending = MmsPending(
+            id = 1,
+            transactionId = transactionId,
+            contentLocation = "http://mmsc.example/m/1",
+            fromAddress = "+15550001111",
+            subject = null,
+            expiryEpochMs = null,
+            sizeBytes = body.length.toLong(),
+            subscriptionId = 1,
+            status = MmsPendingStatus.DOWNLOADED,
+            receivedAtEpochMs = 1_700_000_000_000L,
+            localPath = "/tmp/rc.bin",
+        )
+        val pendingRepo = object : MmsPendingRepository by EmptyPendingRepo {
+            private var row: MmsPending? = pending
+            override suspend fun getById(id: Long) = row?.takeIf { it.id == id }
+            override suspend fun markDownloadResult(
+                id: Long,
+                status: MmsPendingStatus,
+                detail: String?,
+                localPath: String?,
+                attempts: Int,
+                messageId: Long?,
+            ) {
+                row = row?.copy(
+                    status = status,
+                    statusDetail = detail,
+                    localPath = localPath,
+                    attemptCount = attempts,
+                    messageId = messageId,
+                )
+            }
+            override suspend fun delete(id: Long) {
+                row = null
+            }
+        }
+        val useCase = IngestDownloadedMmsUseCase(
+            pendingRepository = pendingRepo,
+            messageRepository = messageRepository,
+            pduParser = object : MmsPduParser {
+                override fun parseRetrieveConf(bytes: ByteArray) = ParsedRetrieveConf(
+                    fromAddress = "+15550001111",
+                    subject = null,
+                    transactionId = transactionId,
+                    parts = listOf(ParsedMmsPart("text/plain", "a.txt", body.toByteArray())),
+                )
+            },
+            partFileWriter = object : MmsPartFileWriter {
+                override fun writeParts(parts: List<ParsedMmsPart>) = parts.mapIndexed { i, p ->
+                    AttachmentDraft(i, p.contentType, p.name ?: "p", "/files/p$i", p.data.size.toLong())
+                }
+            },
+            telephonyMmsWriter = object : TelephonyMmsWriter {
+                override suspend fun insertInbox(
+                    address: String,
+                    subject: String?,
+                    body: String,
+                    timestampMs: Long,
+                    subscriptionId: Int,
+                    parts: List<AttachmentDraft>,
+                    recipients: List<String>,
+                ) = MmsProviderInsertResult(55L, 66L, listOf(1L), true)
+
+                override suspend fun insertOutbox(
+                    recipients: List<String>,
+                    subject: String?,
+                    body: String,
+                    timestampMs: Long,
+                    subscriptionId: Int,
+                    parts: List<AttachmentDraft>,
+                ) = MmsProviderInsertResult(1L, 2L, emptyList(), true)
+            },
+            contactRepository = object : ContactRepository {
+                override suspend fun resolve(address: String) = null
+                override suspend fun search(query: String, limit: Int) =
+                    emptyList<com.srwalter.sms.domain.ports.ContactSuggestion>()
+                override fun observeContactLinkage() = flowOf(Unit)
+            },
+            spamClassifier = SpamClassifier(),
+            notifier = notifier,
+            ackSender = object : MmsAckSender {
+                override suspend fun sendNotifyResp(
+                    contentLocation: String,
+                    transactionId: String,
+                    subscriptionId: Int,
+                ) = true
+            },
+        )
+        return useCase.ingest(1, pduBytes = byteArrayOf(1, 2, 3))
+    }
+
     private object EmptyPendingRepo : MmsPendingRepository {
         override suspend fun insert(pending: MmsPending) = 0L
         override suspend fun findByTransactionId(transactionId: String) = null
@@ -178,12 +345,33 @@ class IngestDownloadedMmsUseCaseTest {
 
     private class RecordingMessageRepo : MessageRepository {
         val drafts = mutableListOf<InboundMmsDraft>()
-        override suspend fun findByIdempotencyKey(key: String): Message? = null
+        /** Reactions parsed at upsert + linked against existing rows (mirrors the real repo). */
+        private val stored = mutableListOf<Message>()
+        private var seq = 100L
+        /** When true, `getMessage` returns null (failure mode: target row unavailable). */
+        var failTargetLookups = false
+
+        /** Pre-populate an existing thread-7 message (e.g. a reaction target). */
+        fun seed(m: Message) {
+            stored += m
+        }
+
+        override suspend fun findByIdempotencyKey(key: String): Message? =
+            stored.firstOrNull { it.idempotencyKey == key }
+
         override suspend fun upsertInbound(msg: InboundMessageDraft): Message = error("n/a")
         override suspend fun upsertInboundMms(msg: InboundMmsDraft): Message {
             drafts += msg
-            return Message(
-                id = 42,
+            val reaction = ReactionParser.parse(msg.body)
+            val targetId = reaction?.let {
+                stored.filter { m -> m.threadId == 7L && !m.isReaction }
+                    .sortedByDescending { m -> m.timestamp }
+                    .firstOrNull { m ->
+                        ReactionParser.normalizeText(m.body) == ReactionParser.normalizeText(it.targetBody)
+                    }?.id
+            }
+            val m = Message(
+                id = seq++,
                 threadId = 7,
                 providerMmsId = msg.providerMmsId,
                 idempotencyKey = msg.idempotencyKey,
@@ -194,7 +382,11 @@ class IngestDownloadedMmsUseCaseTest {
                 subject = msg.subject,
                 timestamp = msg.timestamp,
                 status = MessageStatus.RECEIVED,
+                reactionEmoji = reaction?.emoji,
+                reactionToMessageId = targetId,
             )
+            stored += m
+            return m
         }
         override suspend fun upsertOutbound(msg: OutboundMessageDraft): Message = error("n/a")
         override suspend fun upsertOutboundMms(msg: com.srwalter.sms.model.OutboundMmsDraft): Message = error("n/a")
@@ -220,7 +412,8 @@ class IngestDownloadedMmsUseCaseTest {
             ThreadSummary(id = threadId, normalizedAddressKey = "k", folder = Folder.INBOX)
         override suspend fun getThreadByAddressKey(normalizedAddressKey: String) = null
         override suspend fun getParticipants(threadId: Long): List<com.srwalter.sms.model.Participant> = emptyList()
-        override suspend fun getMessage(messageId: Long) = null
+        override suspend fun getMessage(messageId: Long): Message? =
+            stored.firstOrNull { it.id == messageId }?.takeUnless { failTargetLookups }
         override suspend fun listMessagesForThread(threadId: Long) = emptyList<Message>()
         override suspend fun linkContact(
             threadId: Long,
@@ -251,5 +444,13 @@ class IngestDownloadedMmsUseCaseTest {
         override suspend fun backfillReactionsFromBodies(): Int = 0
 
         override suspend fun reactToMessage(targetMessageId: Long, emoji: String): Message? = null
+    }
+
+    private class RecordingNotifier : Notifier {
+        val posted = mutableListOf<Message>()
+        override fun onNewMessage(thread: ThreadSummary, message: Message, folder: Folder) {
+            posted += message
+        }
+        override fun cancelThread(threadId: Long) = Unit
     }
 }
